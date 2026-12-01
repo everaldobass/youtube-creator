@@ -106,6 +106,18 @@ function proximaEntrada(zip: yauzl.ZipFile): Promise<yauzl.Entry | null> {
   });
 }
 
+/** Arquivos que o sistema operacional cria sozinho e que não fazem parte do pacote. */
+const ehLixoDoSistema = (nome: string) => {
+  const base = nome.split('/').pop() ?? nome;
+  return (
+    nome.startsWith('__MACOSX/') ||
+    base === '.DS_Store' ||
+    base === 'Thumbs.db' ||
+    base === 'desktop.ini' ||
+    base.startsWith('._')
+  );
+};
+
 const ehDiretorio = (entry: yauzl.Entry) =>
   entry.fileName.endsWith('/') || ((entry.externalFileAttributes >>> 16) & 0x10) !== 0;
 
@@ -125,13 +137,20 @@ export async function inspecionarZip(
 ): Promise<EntradaZip[]> {
   const zip = await abrirZip(caminho);
   const arquivos: EntradaZip[] = [];
+  const vistos = new Set<string>();
   let total = 0;
   try {
     for (;;) {
       const entry = await proximaEntrada(zip);
       if (!entry) break;
       if (ehDiretorio(entry)) continue;
+      // Metadados do SO (macOS/Windows) não invalidam o pacote.
+      if (ehLixoDoSistema(entry.fileName)) continue;
       validarCaminhoZip(entry.fileName);
+      if (vistos.has(entry.fileName)) {
+        throw new ZipInvalidoError(`O pacote tem o arquivo repetido: ${entry.fileName}.`);
+      }
+      vistos.add(entry.fileName);
 
       if (ehSymlink(entry)) {
         throw new ZipInvalidoError('O pacote contém um link simbólico, que não é permitido.');
@@ -238,6 +257,7 @@ export async function lerArquivosZip(
       const entry = await proximaEntrada(zip);
       if (!entry) break;
       if (ehDiretorio(entry)) continue;
+      if (ehLixoDoSistema(entry.fileName)) continue;
       if (!nomes.has(entry.fileName)) continue;
       lidos.set(entry.fileName, await lerEntrada(zip, entry, opcoes.maxPorArquivo));
     }
@@ -259,6 +279,7 @@ export async function percorrerZip(
       const entry = await proximaEntrada(zip);
       if (!entry) break;
       if (ehDiretorio(entry)) continue;
+      if (ehLixoDoSistema(entry.fileName)) continue;
       await aoArquivo(entry.fileName, await lerEntrada(zip, entry, opcoes.maxPorArquivo));
     }
   } finally {

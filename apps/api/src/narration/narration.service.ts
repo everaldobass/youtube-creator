@@ -49,8 +49,7 @@ export class NarrationService implements OnModuleInit {
       vozNome: project.vozNome,
       vozInstrucaoTom: project.vozInstrucaoTom,
       formato: project.formato,
-      // A narração mais humana fica sempre ativa neste projeto.
-      narracaoNatural: true,
+      narracaoNatural: project.narracaoNatural,
       narracaoVelocidade: project.narracaoVelocidade,
       pronuncia: project.pronuncia,
       scenes,
@@ -100,10 +99,14 @@ export class NarrationService implements OnModuleInit {
     const texto = scene.textoNarrado.trim();
     if (!texto) throw new Error(`A cena ${scene.numero} não tem texto narrado.`);
 
-    const preparado = textoParaNarracao(textoFalado(texto), project.pronuncia);
+    const preparado = textoParaNarracao(
+      textoFalado(texto, project.idioma),
+      project.pronuncia,
+      project.narracaoNatural,
+    );
     const audio = await this.ai.generateSpeech(
       preparado,
-      true,
+      project.narracaoNatural,
       project.idioma,
       project.narracaoVelocidade,
     );
@@ -211,8 +214,8 @@ export class NarrationService implements OnModuleInit {
     const project = await this.projects.get(projectId);
     const frase = FRASES_DE_TESTE[project.idioma] ?? FRASES_DE_TESTE['pt-BR'];
     const audio = await this.ai.generateSpeech(
-      textoParaNarracao(frase, project.pronuncia),
-      true,
+      textoParaNarracao(frase, project.pronuncia, project.narracaoNatural),
+      project.narracaoNatural,
       project.idioma,
       project.narracaoVelocidade,
     );

@@ -4,6 +4,13 @@
     "rootDir": "src",
     "tsBuildInfoFile": "dist/.tsbuildinfo"
   },
-  "include": ["src"],
-  "exclude": ["node_modules", "dist", "prisma", "src/ai/fallback.smoke.ts"]
+  "include": [
+    "src"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "prisma",
+    "src/ai/fallback.smoke.ts"
+  ]
 }

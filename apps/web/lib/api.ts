@@ -1,21 +1,60 @@
+import { cookies } from 'next/headers';
+import { redirect } from 'next/navigation';
 import { notFound } from 'next/navigation';
-import type { AiSettingsDto, ProjectDto } from '@yt/shared';
+import {
+  NOME_COOKIE_SESSAO,
+  type AiSettingsDto,
+  type ProjectDto,
+  type UserDto,
+} from '@yt/shared';
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
 
+/** Encaminha a sessão do navegador nas chamadas feitas pelo servidor do Next. */
+async function cookieDaSessao(): Promise<string | null> {
+  try {
+    const jar = await cookies();
+    return jar.get(NOME_COOKIE_SESSAO)?.value ?? null;
+  } catch {
+    return null;
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = await cookieDaSessao();
   const res = await fetch(`${API_URL}${path}`, {
     ...init,
     cache: 'no-store',
-    headers: { 'Content-Type': 'application/json', ...init?.headers },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Cookie: `${NOME_COOKIE_SESSAO}=${token}` } : {}),
+      ...init?.headers,
+    },
   });
   // 404 da API = recurso inexistente (renderiza a página 404 do Next).
   if (res.status === 404) notFound();
+  // Sem sessão (ou expirada), manda para o login preservando o destino.
+  if (res.status === 401) redirect('/login');
   if (!res.ok) throw new Error(`API ${res.status}: ${await res.text()}`);
   return res.status === 204 ? (undefined as T) : ((await res.json()) as T);
 }
 
 export const api = {
+  /** Usuário logado, ou null (usado no layout, sem redirecionar). */
+  async meOuNull(): Promise<UserDto | null> {
+    const token = await cookieDaSessao();
+    if (!token) return null;
+    try {
+      const res = await fetch(`${API_URL}/auth/me`, {
+        cache: 'no-store',
+        headers: { Cookie: `${NOME_COOKIE_SESSAO}=${token}` },
+      });
+      if (!res.ok) return null;
+      return (await res.json()) as UserDto;
+    } catch {
+      return null;
+    }
+  },
   listProjects: () => request<ProjectDto[]>('/projects'),
   getProject: (id: string) => request<ProjectDto>(`/projects/${id}`),
   createProject: (body: Partial<ProjectDto> = {}) =>

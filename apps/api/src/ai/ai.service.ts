@@ -467,8 +467,8 @@ export class AiService {
     const limpo = text.trim();
     if (!limpo) throw new Error('Texto vazio para narração.');
 
-    // Velocidade só entra quando a narração natural está ligada; 100% é o padrão da voz.
-    const speed = Math.min(1.3, Math.max(0.7, (natural ? velocidade : 100) / 100));
+    // A velocidade escolhida no projeto vale sempre; `natural` só controla as pausas.
+    const speed = Math.min(1.3, Math.max(0.7, velocidade / 100));
 
     let ultimoErro = 'Falha desconhecida';
     for (let tentativa = 1; tentativa <= MAX_TENTATIVAS; tentativa++) {
@@ -488,7 +488,7 @@ export class AiService {
             // Ajuda a normalizar números, datas e unidades no idioma do vídeo.
             language: idioma,
             // Um pouco mais devagar e com pausas marcadas no texto: menos robótico.
-            ...(natural ? { prosody: { speed } } : {}),
+            prosody: { speed },
           }),
           signal: AbortSignal.timeout(120_000),
         });

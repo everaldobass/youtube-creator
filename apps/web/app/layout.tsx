@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { Inter } from 'next/font/google';
 import { SiteHeader } from '@/components/site-header';
+import { api } from '@/lib/api';
 import { Toaster } from '@/components/ui/toaster';
 import './globals.css';
 
@@ -11,7 +12,9 @@ export const metadata: Metadata = {
   description: 'Do tema ao vídeo pronto para o YouTube, etapa por etapa.',
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  // Layout sem redirecionar: se não houver sessão, o header só mostra o logo.
+  const usuario = await api.meOuNull();
   return (
     <html lang="pt-BR" className={`dark ${inter.variable}`}>
       <body className="min-h-screen font-sans">
@@ -21,7 +24,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         >
           Pular para o conteúdo
         </a>
-        <SiteHeader />
+        <SiteHeader usuario={usuario} />
         <div className="pt-16">{children}</div>
         <Toaster />
       </body>

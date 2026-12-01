@@ -65,7 +65,7 @@ export class ProjectsService {
   }
 
   async list(): Promise<ProjectDto[]> {
-    const userId = await this.prisma.localUserId();
+    const userId = this.prisma.usuarioAtualId();
     const rows = await this.prisma.project.findMany({
       where: { userId },
       orderBy: { updatedAt: 'desc' },
@@ -74,7 +74,7 @@ export class ProjectsService {
   }
 
   async get(id: string): Promise<ProjectDto> {
-    const userId = await this.prisma.localUserId();
+    const userId = this.prisma.usuarioAtualId();
     const row = await this.prisma.project.findFirst({ where: { id, userId } });
     if (!row) throw new NotFoundException('Projeto não encontrado');
     return toDto(row);
@@ -82,7 +82,7 @@ export class ProjectsService {
 
   async create(input: CreateProjectInput): Promise<ProjectDto> {
     this.validarDuracao(input.formato, input.duracaoMinutos);
-    const userId = await this.prisma.localUserId();
+    const userId = this.prisma.usuarioAtualId();
     const row = await this.prisma.project.create({ data: { ...input, userId } });
     return toDto(row);
   }
@@ -116,7 +116,7 @@ export class ProjectsService {
    */
   async duplicate(id: string): Promise<ProjectDto> {
     const original = await this.get(id);
-    const userId = await this.prisma.localUserId();
+    const userId = this.prisma.usuarioAtualId();
     const {
       id: _id,
       createdAt: _c,

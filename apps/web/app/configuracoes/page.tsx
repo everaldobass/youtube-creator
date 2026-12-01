@@ -17,7 +17,7 @@ async function carregar(): Promise<{ inicial: AiSettingsDto | null; erro: string
 }
 
 export default async function ConfiguracoesPage() {
-  const { inicial, erro } = await carregar();
+  const [{ inicial, erro }, usuario] = await Promise.all([carregar(), api.meOuNull()]);
 
   return (
     <main
@@ -33,7 +33,11 @@ export default async function ConfiguracoesPage() {
           para o próximo quando alguém falha.
         </p>
       </header>
-      <ConfiguracoesIa inicial={inicial} erroInicial={erro} />
+      <ConfiguracoesIa
+        inicial={inicial}
+        erroInicial={erro}
+        podeEditar={usuario?.papel === 'admin'}
+      />
     </main>
   );
 }

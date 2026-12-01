@@ -3,8 +3,9 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Clapperboard, ListVideo, Menu, Plus, Settings2, X } from 'lucide-react';
-import { createDraftProject } from '@/app/actions';
+import { Clapperboard, ListVideo, LogOut, Menu, Plus, Settings2, UserRound, X } from 'lucide-react';
+import type { UserDto } from '@yt/shared';
+import { createDraftProject, logout } from '@/app/actions';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
@@ -14,7 +15,7 @@ const LINKS = [
 ] as const;
 
 /** Menu fixo no topo. Abaixo de 640 px os links vivem numa gaveta aberta pelo botão de menu. */
-export function SiteHeader() {
+export function SiteHeader({ usuario }: { usuario: UserDto | null }) {
   const pathname = usePathname();
   const [aberto, setAberto] = useState(false);
 
@@ -83,6 +84,28 @@ export function SiteHeader() {
           </Button>
         </form>
 
+        {usuario && (
+          <div className="hidden items-center gap-2 sm:flex">
+            <span
+              className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm text-muted-foreground"
+              title={usuario.email}
+            >
+              <UserRound className="size-4" aria-hidden />
+              <span className="max-w-32 truncate">{usuario.nome || usuario.email}</span>
+              {usuario.papel === 'admin' && (
+                <span className="rounded-full bg-brand/15 px-2 py-0.5 text-[11px] font-medium text-brand">
+                  admin
+                </span>
+              )}
+            </span>
+            <form action={logout}>
+              <Button type="submit" variant="ghost" size="icon-sm" aria-label="Sair da conta" title="Sair">
+                <LogOut className="size-4" />
+              </Button>
+            </form>
+          </div>
+        )}
+
         <Button
           type="button"
           variant="ghost"
@@ -124,6 +147,22 @@ export function SiteHeader() {
                 </li>
               );
             })}
+            {usuario && (
+              <li className="border-t border-border-soft pt-2">
+                <div className="px-3 pb-1 text-xs text-muted-foreground">
+                  {usuario.nome || usuario.email}
+                </div>
+                <form action={logout}>
+                  <button
+                    type="submit"
+                    className="flex min-h-11 w-full items-center gap-3 rounded-md px-3 text-sm text-muted-foreground hover:bg-card hover:text-foreground"
+                  >
+                    <LogOut className="size-4" aria-hidden />
+                    Sair da conta
+                  </button>
+                </form>
+              </li>
+            )}
           </ul>
         </nav>
       )}

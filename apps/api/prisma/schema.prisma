@@ -11,11 +11,47 @@ datasource db {
 }
 
 model User {
+  id         String    @id @default(cuid())
+  email      String    @unique
+  nome       String    @default("")
+  /** Hash scrypt (`scrypt$N$r$p$salt$hash`). Nunca guardar a senha em claro. */
+  senhaHash  String    @default("")
+  papel      String    @default("usuario") // usuario | admin
+  ativo      Boolean   @default(true)
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  projects   Project[]
+  sessions   Session[]
+  resets     PasswordReset[]
+}
+
+/** Sessão opaca: o cliente recebe um token aleatório; o banco guarda só o hash. */
+model Session {
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash  String    @unique
+  expiraEm   DateTime
+  criadoEm   DateTime  @default(now())
+  ultimoUso  DateTime  @default(now())
+  ip         String    @default("")
+  userAgent  String    @default("")
+  revogadaEm DateTime?
+
+  @@index([userId, expiraEm])
+}
+
+/** Pedido de redefinição de senha (token de uso único, guardado como hash). */
+model PasswordReset {
   id        String    @id @default(cuid())
-  email     String    @unique
-  nome      String    @default("")
-  createdAt DateTime  @default(now())
-  projects  Project[]
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiraEm  DateTime
+  usadoEm   DateTime?
+  criadoEm  DateTime  @default(now())
+
+  @@index([userId, expiraEm])
 }
 
 model Project {
@@ -208,13 +244,18 @@ model Job {
   project    Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
   tipo       String // titulos | roteiro | narracao | imagem | tags | thumbnail | descricao | render
   alvoId     String?
-  status     String   @default("fila") // fila | executando | concluido | erro
-  tentativas Int      @default(0)
-  erro       String?
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  status        String   @default("fila") // fila | executando | concluido | erro
+  tentativas    Int      @default(0)
+  maxTentativas Int      @default(3)
+  /** 0 a 100; atualizado pelo executor enquanto o job roda. */
+  progresso     Int      @default(0)
+  etapa         String   @default("")
+  erro          String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
   @@index([projectId, status])
+  @@index([status, createdAt])
 }
 
 model Export {
@@ -223,16 +264,24 @@ model Export {
   project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
   tipo      String // zip | mp4
   path      String?
-  status    String   @default("fila")
+  status    String   @default("fila") // fila | executando | concluido | erro
+  progresso Int      @default(0)
+  etapa     String   @default("")
+  erro      String?
   createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@index([projectId])
+  @@index([status])
 }
 
 // Preferências salvas na tela de Configurações (chaves e modelos de IA).
 // O valor do banco substitui o do .env; linha apagada = volta a usar o .env.
 model Setting {
-  chave       String   @id // ex.: GEMINI_MODEL_TEXT
-  valor       String
+  chave        String   @id // ex.: GEMINI_MODEL_TEXT
+  /** Valor em claro (modelos) ou cifrado em AES-256-GCM (chaves de API). */
+  valor        String
+  /** true quando `valor` está cifrado com SETTINGS_SECRET. */
+  criptografado Boolean @default(false)
   atualizadoEm DateTime @updatedAt
 }

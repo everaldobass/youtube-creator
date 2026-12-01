@@ -186,7 +186,14 @@ export class ImportService {
     const analise = await this.analisar(caminho);
     const projectId = novoId();
     const base = Date.now();
-    const arquivos = new Map<string, { chave: string; mime: string }>();
+    // Um mesmo arquivo do ZIP pode ser usado por várias cenas: guardamos todos
+    // os destinos para não perder a mídia de nenhuma delas.
+    const arquivos = new Map<string, { chave: string; mime: string }[]>();
+    const registrarArquivo = (nome: string, chave: string, mime: string) => {
+      const lista = arquivos.get(nome) ?? [];
+      if (!lista.some((d) => d.chave === chave)) lista.push({ chave, mime });
+      arquivos.set(nome, lista);
+    };
     const cenasPlano: {
       id: string;
       dados: CenaAnalise;
@@ -201,14 +208,15 @@ export class ImportService {
       let chaveImagemAtual: string | null = null;
       if (cena.arquivoAudio) {
         chaveAudioAtual = chaveAudio(projectId, id, base + i);
-        arquivos.set(cena.arquivoAudio, { chave: chaveAudioAtual, mime: MIMES.wav });
+        registrarArquivo(cena.arquivoAudio, chaveAudioAtual, MIMES.wav);
       }
       if (cena.arquivoImagem) {
         chaveImagemAtual = chaveImagem(projectId, id, extensao(cena.arquivoImagem));
-        arquivos.set(cena.arquivoImagem, {
-          chave: chaveImagemAtual,
-          mime: MIMES[extensao(cena.arquivoImagem)] ?? 'application/octet-stream',
-        });
+        registrarArquivo(
+          cena.arquivoImagem,
+          chaveImagemAtual,
+          MIMES[extensao(cena.arquivoImagem)] ?? 'application/octet-stream',
+        );
       }
 
       const versoes: { chave: string; duracaoMs: number; atual: boolean; criadoEm: Date | null }[] = [];
@@ -228,9 +236,7 @@ export class ImportService {
           v.arquivo === cena.arquivoAudio && chaveAudioAtual
             ? chaveAudioAtual
             : chaveAudio(projectId, id, base + 10_000 + i * 100 + j);
-        if (!arquivos.has(v.arquivo)) {
-          arquivos.set(v.arquivo, { chave, mime: MIMES[extensao(v.arquivo)] ?? 'audio/wav' });
-        }
+        registrarArquivo(v.arquivo, chave, MIMES[extensao(v.arquivo)] ?? 'audio/wav');
         versoes.push({
           chave,
           duracaoMs: v.duracaoMs,
@@ -252,10 +258,11 @@ export class ImportService {
     const thumbsPlano = analise.thumbnails.map((t) => {
       const id = novoId();
       if (t.arquivo) {
-        arquivos.set(t.arquivo, {
-          chave: chaveThumb(projectId, id),
-          mime: MIMES[extensao(t.arquivo)] ?? 'image/jpeg',
-        });
+        registrarArquivo(
+          t.arquivo,
+          chaveThumb(projectId, id),
+          MIMES[extensao(t.arquivo)] ?? 'image/jpeg',
+        );
       }
       return { id, dados: t };
     });
@@ -263,10 +270,11 @@ export class ImportService {
     const visuaisPlano = analise.visualAssets.map((v) => {
       const id = novoId();
       if (v.arquivo) {
-        arquivos.set(v.arquivo, {
-          chave: chaveVisual(projectId, id, extensao(v.arquivo)),
-          mime: MIMES[extensao(v.arquivo)] ?? 'image/png',
-        });
+        registrarArquivo(
+          v.arquivo,
+          chaveVisual(projectId, id, extensao(v.arquivo)),
+          MIMES[extensao(v.arquivo)] ?? 'image/png',
+        );
       }
       return { id, dados: v };
     });
@@ -274,18 +282,21 @@ export class ImportService {
     let chaveMusicaAtual: string | null = null;
     if (analise.musica?.arquivo) {
       chaveMusicaAtual = chaveMusica(projectId, extensao(analise.musica.arquivo));
-      arquivos.set(analise.musica.arquivo, {
-        chave: chaveMusicaAtual,
-        mime: MUSICA_EXT_PARA_MIME[extensao(analise.musica.arquivo)] ?? 'audio/mpeg',
-      });
+      registrarArquivo(
+        analise.musica.arquivo,
+        chaveMusicaAtual,
+        MUSICA_EXT_PARA_MIME[extensao(analise.musica.arquivo)] ?? 'audio/mpeg',
+      );
     }
 
     // Arquivos primeiro, banco depois: se algo falhar, o prefixo do projeto some.
     try {
       await percorrerZip(caminho, async (nome, buffer) => {
-        const destino = arquivos.get(nome);
-        if (!destino) return;
-        await this.storage.put(destino.chave, buffer, destino.mime);
+        const destinos = arquivos.get(nome);
+        if (!destinos?.length) return;
+        for (const destino of destinos) {
+          await this.storage.put(destino.chave, buffer, destino.mime);
+        }
       });
     } catch (e) {
       await this.storage.removePrefix(`projects/${projectId}`).catch(() => undefined);
@@ -294,7 +305,7 @@ export class ImportService {
     }
 
     try {
-      const userId = await this.prisma.localUserId();
+      const userId = this.prisma.usuarioAtualId();
       const p = analise.projeto;
       const definicoes = projetoPacoteDefinicoesSchema.parse(p);
       const musica = analise.musica;
@@ -408,7 +419,7 @@ export class ImportService {
               textoNaImagem: dados.textoNaImagem,
               escolhida: dados.escolhida && !escolhida ? ((escolhida = true), true) : false,
               imagemPath: dados.arquivo
-                ? (arquivos.get(dados.arquivo)?.chave ?? null)
+                ? (arquivos.get(dados.arquivo)?.[0]?.chave ?? null)
                 : null,
             })),
           });
@@ -425,7 +436,7 @@ export class ImportService {
               descricao: dados.descricao,
               prompt: dados.prompt,
               imagemPath: dados.arquivo
-                ? (arquivos.get(dados.arquivo)?.chave ?? null)
+                ? (arquivos.get(dados.arquivo)?.[0]?.chave ?? null)
                 : null,
             })),
           });

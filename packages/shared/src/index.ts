@@ -157,7 +157,11 @@ export const createProjectSchema = z.object({
   legendaTamanho: z.number().int().min(60).max(160).default(100),
   legendaPosicao: z.enum(LEGENDA_POSICOES).default('baixo'),
   legendaEstilo: z.enum(LEGENDA_ESTILOS).default('negrito'),
-  legendaFonte: z.string().trim().max(60).default('Noto Sans'),
+  legendaFonte: z
+    .string()
+    .trim()
+    .regex(/^[\p{L}\p{N} ._-]{1,60}$/u, 'Nome de fonte inválido')
+    .default('Noto Sans'),
   legendaCor: z
     .string()
     .regex(/^#[0-9a-fA-F]{6}$/, 'Use uma cor hexadecimal, como #C4B5FD')
@@ -264,14 +268,16 @@ export const singleSceneGenSchema = z.object({
   movimentoCamera: z.string().optional().default(''),
 });
 
-export const updateTitleSchema = z.object({ texto: z.string().trim().min(1).max(100) });
+export const updateTitleSchema = z.object({
+  texto: z.string().trim().min(1).max(MAX_TITULO, `O título pode ter no máximo ${MAX_TITULO} caracteres`),
+});
 export type UpdateTitleInput = z.infer<typeof updateTitleSchema>;
 
 export const updateSceneSchema = z.object({
   textoNarrado: z.string().max(2000).optional(),
   duracaoSegundos: z.number().int().min(1).max(120).optional(),
   descricaoVisual: z.string().max(1000).optional(),
-  sugestaoCamera: z.string().max(40).optional(),
+  sugestaoCamera: z.enum(EFEITO_CAMERA_SLUGS).or(z.literal('')).optional(),
   alertaImagem: z.string().max(1000).optional(),
 });
 export type UpdateSceneInput = z.infer<typeof updateSceneSchema>;
@@ -411,6 +417,16 @@ export interface JobDto {
   alvoId: string | null;
   status: JobStatus;
   erro: string | null;
+  /** 0 a 100, atualizado pelo executor. */
+  progresso: number;
+  /** Etapa legível em andamento (ex.: "Renderizando cena 3 de 12"). */
+  etapa: string;
+  /** Quantas vezes o job já rodou. */
+  tentativas: number;
+  /** Máximo de tentativas automáticas. */
+  maxTentativas: number;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface NarrationResponse {
@@ -487,7 +503,13 @@ export interface DescriptionResponse {
 }
 
 export interface ExportResponse {
-  mp4: { status: JobStatus; atualizadoEm: string; erro: string | null } | null;
+  mp4: {
+    status: JobStatus;
+    atualizadoEm: string;
+    erro: string | null;
+    progresso: number;
+    etapa: string;
+  } | null;
   /** Progresso (0 a 100) da montagem em andamento; null quando não há montagem ativa. */
   progresso: number | null;
   jobs: JobDto[];
@@ -958,7 +980,10 @@ export const projetoPacoteDefinicoesSchema = z.object({
   legendaTamanho: z.number().int().min(60).max(160).default(100),
   legendaPosicao: z.enum(LEGENDA_POSICOES).default('baixo'),
   legendaEstilo: z.enum(LEGENDA_ESTILOS).default('negrito'),
-  legendaFonte: z.string().max(60).default('Noto Sans'),
+  legendaFonte: z
+    .string()
+    .regex(/^[\p{L}\p{N} ._-]{1,60}$/u, 'Nome de fonte inválido')
+    .default('Noto Sans'),
   legendaCor: z
     .string()
     .regex(/^#[0-9a-fA-F]{6}$/)
@@ -981,19 +1006,19 @@ export const cenaPacoteSchema = z.object({
   duracaoSegundos: z.number().int().min(0).max(600).default(0),
   descricaoVisual: z.string().max(20_000).default(''),
   promptImagem: z.string().max(20_000).default(''),
-  sugestaoCamera: z.string().max(40).default(''),
+  sugestaoCamera: z.enum(EFEITO_CAMERA_SLUGS).or(z.literal('')).default(''),
   alertaImagem: z.string().max(1000).default(''),
   statusNarracao: z.string().max(30).default('pendente'),
   statusImagem: z.string().max(30).default('pendente'),
-  audioDuracaoMs: z.number().int().min(0).nullable().default(null),
-  versaoMidia: z.number().int().min(0).default(0),
+  audioDuracaoMs: z.number().int().min(0).max(600_000).nullable().default(null),
+  versaoMidia: z.number().int().min(0).max(1_000_000).default(0),
   arquivoImagem: caminhoNoZip.nullable().default(null),
   arquivoAudio: caminhoNoZip.nullable().default(null),
   audios: z
     .array(
       z.object({
         arquivo: caminhoNoZip,
-        duracaoMs: z.number().int().min(0).default(0),
+        duracaoMs: z.number().int().min(0).max(600_000).default(0),
         atual: z.boolean().default(false),
         criadoEm: z.string().optional(),
       }),
@@ -1150,3 +1175,79 @@ export function formatarTempo(segundos: number): string {
 export function resolucaoDoFormato(formato: Formato): { largura: number; altura: number } {
   return formato === 'shorts' ? { largura: 1080, altura: 1920 } : { largura: 1920, altura: 1080 };
 }
+
+// ─────────────────────────────────────────────────────────────
+// Autenticação e sessão
+// ─────────────────────────────────────────────────────────────
+
+export const SENHA_MIN = 8;
+export const SENHA_MAX = 200;
+
+export const emailSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .email('Informe um e-mail válido')
+  .max(200);
+
+export const senhaSchema = z
+  .string()
+  .min(SENHA_MIN, `A senha precisa ter pelo menos ${SENHA_MIN} caracteres`)
+  .max(SENHA_MAX, 'Senha muito longa');
+
+export const registerSchema = z.object({
+  nome: z.string().trim().min(2, 'Informe seu nome').max(80),
+  email: emailSchema,
+  senha: senhaSchema,
+});
+export type RegisterInput = z.infer<typeof registerSchema>;
+
+export const loginSchema = z.object({
+  email: emailSchema,
+  senha: z.string().min(1, 'Informe a senha').max(SENHA_MAX),
+});
+export type LoginInput = z.infer<typeof loginSchema>;
+
+export const forgotPasswordSchema = z.object({ email: emailSchema });
+export type ForgotPasswordInput = z.infer<typeof forgotPasswordSchema>;
+
+export const resetPasswordSchema = z.object({
+  token: z.string().trim().min(10).max(200),
+  senha: senhaSchema,
+});
+export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;
+
+export const changePasswordSchema = z.object({
+  senhaAtual: z.string().min(1).max(SENHA_MAX),
+  novaSenha: senhaSchema,
+});
+export type ChangePasswordInput = z.infer<typeof changePasswordSchema>;
+
+export const updateProfileSchema = z.object({
+  nome: z.string().trim().min(2, 'Informe seu nome').max(80),
+});
+export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
+
+export type Papel = 'usuario' | 'admin';
+
+export interface UserDto {
+  id: string;
+  nome: string;
+  email: string;
+  papel: Papel;
+  createdAt: string;
+}
+
+export interface SessionResponse {
+  user: UserDto;
+  expiraEm: string;
+}
+
+export interface ForgotPasswordResponse {
+  /** Em produção sempre `true` (não revela se o e-mail existe). */
+  enviado: boolean;
+  /** Só em desenvolvimento, para testar sem servidor de e-mail. */
+  token?: string;
+}
+
+export const NOME_COOKIE_SESSAO = 'ytc_sessao';

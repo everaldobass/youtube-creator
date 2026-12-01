@@ -7,9 +7,11 @@ App web fullstack (MVP): do título ao vídeo pronto para o YouTube, em 9 etapas
 
 - **Web:** Next.js (App Router) + Tailwind CSS + shadcn/ui, tema "Studio Red Stream"
 - **API:** NestJS + Prisma
-- **Banco:** SQLite no MVP, pronto para Supabase (Postgres)
-- **Arquivos:** `StorageService` com driver local, interface pronta para Supabase Storage
+- **Banco:** SQLite no MVP; o schema Prisma usa só recursos suportados também no Postgres
+- **Arquivos:** `StorageDriver` com driver local e driver Supabase Storage (API REST, sem SDK)
+- **Fila:** jobs persistidos no banco, com retry/backoff, progresso e recuperação após restart
 - **IA:** Gemini (texto e imagem) + Fish Audio (narração/TTS), sempre chamada pelo backend
+- **Contas:** cadastro/login com sessão opaca em cookie `httpOnly` e dados isolados por usuário
 
 ## Requisitos
 - Node 20+ e pnpm 9+ (`sudo npm install -g pnpm@9`)
@@ -23,11 +25,46 @@ pnpm install
 cp .env.example apps/api/.env          # preencha GEMINI_* e FISH_*
 echo 'NEXT_PUBLIC_API_URL=http://localhost:3001' > apps/web/.env.local
 pnpm db:migrate                         # aplica o schema (se pedir nome: midia-das-cenas)
-pnpm db:seed                            # cria o usuário local do MVP
-pnpm dev                                # web em :3000, API em :3001 (Swagger em /docs)
+pnpm db:seed                            # cria o administrador (ADMIN_EMAIL/ADMIN_PASSWORD) ou a conta legada
+pnpm dev                                # web em :3000, API em :3001 (Swagger em /docs, fora de produção)
 ```
+Abra http://localhost:3000 e use **Criar conta**. O primeiro cadastro herda os projetos do antigo
+usuário local e vira administrador; os seguintes são usuários comuns.
+
 Teste rápido: `curl http://localhost:3001/health` deve responder `{"status":"ok",...}`.
 Reinicie `pnpm dev` sempre que mudar o `.env` ou o pacote `shared`.
+
+## Autenticação e segurança
+
+- **Sessão:** token opaco de 32 bytes, guardado no banco só como SHA-256, entregue em cookie
+  `ytc_sessao` (`httpOnly`, `SameSite=Lax`, `Secure` em produção, `SESSION_DIAS` dias).
+- **Senhas:** `scrypt` (N=16384) com salt por usuário, usando `node:crypto` — sem dependência extra.
+- **Isolamento:** toda consulta de projeto passa por `ProjectsService.get()`, que filtra pelo
+  `userId` da sessão. Jobs em background herdam o dono do projeto via `AsyncLocalStorage`.
+- **Rotas:** guard global exige sessão; `/auth/*` e `/health` são públicos; `PUT/POST` de
+  `/settings/ai` é restrito a administradores.
+- **Rate limit:** 300 req/min por IP e por rota; login, cadastro e recuperação têm limites próprios.
+  A implementação é em memória (uma instância) — para várias réplicas, troque por Redis mantendo
+  a mesma interface do guard.
+- **Segredos:** chaves de IA salvas em `Setting` são cifradas com AES-256-GCM usando
+  `SETTINGS_SECRET`; na tela aparecem apenas mascaradas (`••••xyz4`).
+- **Cabeçalhos:** CSP restritiva, `nosniff`, `DENY` para frames, `no-referrer`, HSTS em produção;
+  Swagger desligado em `NODE_ENV=production`.
+- **Recuperação de senha:** em desenvolvimento o token aparece no log da API e na tela; em produção
+  o envio por e-mail precisa ser conectado (o token expira em 30 minutos e invalida as sessões).
+
+### Variáveis de sessão e infraestrutura
+
+| Variável | Para quê |
+| :-- | :-- |
+| `SESSION_DIAS` | validade da sessão (padrão 7) |
+| `SETTINGS_SECRET` | chave mestra (>=16 caracteres) para cifrar chaves salvas na tela |
+| `COOKIE_DOMAIN` | em produção com subdomínios, ex.: `.exemplo.com` |
+| `HOST` | interface de escuta (`127.0.0.1` padrão; `0.0.0.0` em Docker/proxy) |
+| `JOBS_SIMULTANEOS` | jobs simultâneos (padrão 2; render sempre 1) |
+| `FFMPEG_TIMEOUT_MS` | timeout padrão de cada chamada do FFmpeg (padrão 120000) |
+| `FFMPEG_TMP_DIR` | pasta de temporários do FFmpeg (use disco, não tmpfs) |
+| `FFMPEG_THREADS` | limita threads por processo do FFmpeg |
 
 ## Variáveis da IA (apps/api/.env)
 
@@ -55,8 +92,8 @@ A Fish Audio é um TTS: o texto do roteiro é lido literalmente. O app usa as ma
 no fim das frases (a opção **Narração mais humana** fica ligada por padrão na etapa 4).
 
 ## As 9 etapas
-1. **Definições:** idioma (**Português do Brasil** ou **English**), formato (longo ou Shorts), tema com contexto de 3 a 4 linhas, público, duração (até 30 minutos) e voz, com salvamento automático. O botão **Salvar e gerar títulos** já cria as 10 alternativas ao abrir a etapa 2.
-2. **Títulos:** 10 alternativas com nota; editar e escolher.
+1. **Definições:** idioma (**Português do Brasil** ou **English**), formato (longo ou Shorts), tema com contexto de 3 a 4 linhas, público, duração (até 30 minutos) e voz, com salvamento automático. O botão **Salvar e gerar títulos** já cria as 5 alternativas ao abrir a etapa 2.
+2. **Títulos:** 5 alternativas com nota; editar e escolher.
 3. **Roteiro:** cenas com texto, duração, descrição visual, sugestão de movimento de câmera, **revisão editorial** (classificação, apontamentos com trecho/problema/explicação/sugestão/fonte e aceitar/rejeitar individual) e **referências** retornadas pelo roteiro. Editar, reordenar, apagar, adicionar e refazer cena, com **download do roteiro em Markdown** (`.md`) para revisar ou gravar fora do app.
 4. **Narração:** voz fixa em todas as cenas, **velocidade de 85% a 110%**, **dicionário de pronúncia**, opção **Narração mais humana**, amostra de voz, player por cena, refazer individual, **versões para comparar**, **aprovação por cena** e ajuste da duração planejada ao áudio real.
 5. **Imagens:** guia de estilo único, uma imagem por cena, copiar prompt (Google Flow), **exportar todos os prompts em um .md** (completo ou no formato enxuto `prompt-criar_img.md`), **enviar uma pasta inteira de imagens** (o número em `cena-001...` define a cena), enviar imagem própria, **verificar correspondência entre narração e imagem** e **mapas/linhas do tempo** gerados por IA. Cada prompt traz a narração da cena e regras de fidelidade: as pessoas/povos citados aparecem como protagonistas, nunca uma paisagem vazia.
@@ -318,13 +355,41 @@ storage/musicas músicas livres para a biblioteca local (opcional, com musicas.j
 ```
 
 ## Migrar para o Supabase
-1. No `schema.prisma`, troque `provider = "sqlite"` por `"postgresql"`.
-2. Aponte `DATABASE_URL` para o Postgres do Supabase e rode as migrations de novo.
-3. Implemente `SupabaseStorageDriver` (interface em `storage.service.ts`) e use `STORAGE_DRIVER=supabase`.
-4. Adicione login (Supabase Auth) usando a coluna `userId` que já existe em `Project`.
+1. No `apps/api/prisma/schema.prisma`, troque `provider = "sqlite"` por `"postgresql"`.
+2. Aponte `DATABASE_URL` para o Postgres do Supabase e rode `pnpm db:migrate`.
+3. Crie um bucket **privado** no Supabase Storage (padrão: `ytc`) e configure:
+   `STORAGE_DRIVER=supabase`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`,
+   `SUPABASE_STORAGE_BUCKET`. O driver usa a API REST (`/storage/v1`) com a `service_role`
+   e entrega os arquivos por streaming pelo backend (nada de bucket público).
+4. O login é próprio (sessões no banco), não usa Supabase Auth. Mantenha `userId` em `Project`
+   como chave de isolamento.
+
+## Testes
+```bash
+pnpm test          # unitários (node:test): senha, sessão, criptografia, narração e ZIP
+pnpm typecheck     # shared + API + web
+```
+Os testes de fumaça de importação/exportação continuam em `apps/api/src/import/import.smoke.ts`
+(precisam de banco e FFmpeg).
+
+## Problemas comuns
+
+- **“Não foi possível falar com a API” na tela:** a API precisa estar em `:3001`. Rode `pnpm dev` na
+  raiz (sobe web e API). Se `nest start` falhar com `EACCES ... apps/api/dist`, essa pasta é saída de
+  build e pode ser renomeada/removida (`mv apps/api/dist apps/api/dist-antigo`) ou corrigida com
+  `sudo chown -R $USER apps/api/dist`.
+- **Login volta para a tela de entrar:** abra o web por `http://localhost:3000` (não por
+  `127.0.0.1`), para o cookie da sessão ficar no mesmo host usado pela API.
+- **Cadastro não conclui e a API responde 400:** confira os campos (nome 2–80, e-mail válido,
+  senha >= 8). O detalhe por campo aparece na mensagem.
+- **Porta ocupada:** `fuser -k 3000/tcp` ou `fuser -k 3001/tcp`.
 
 ## Limitações conhecidas
-- Sem login: usuário único local.
+- A fila roda em processo (uma instância da API). O estado fica no banco e sobrevive a restart,
+  mas não há coordenação entre réplicas; BullMQ/Redis continua sendo a evolução indicada.
+- A recuperação de senha ainda não envia e-mail em produção (token disponível só no ambiente de dev).
+- O driver do Supabase Storage foi implementado sobre a API REST, mas não pôde ser exercitado
+  neste ambiente (sem projeto Supabase); valide upload/download em um bucket privado antes do deploy.
 - Mudar título ou roteiro não marca tags, thumbnails e descrição como desatualizadas (narração e imagens são marcadas).
 - Mudar o efeito de câmera, as legendas ou a música não avisa que o MP4 está desatualizado; basta montar de novo.
 - O MP4 é montado em um único processo no servidor, sem exportar em partes; vídeos de 30 minutos levam alguns minutos e usam bastante memória.

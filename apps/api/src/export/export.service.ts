@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
   OnModuleInit,
 } from '@nestjs/common';
@@ -10,6 +11,7 @@ import archiver from 'archiver';
 import { promises as fs } from 'fs';
 import { join } from 'path';
 import {
+  EFEITO_CAMERA_SLUGS,
   EfeitoCamera,
   ExportResponse,
   JobStatus,
@@ -49,6 +51,29 @@ import { STORAGE_DRIVER, StorageDriver } from '../storage/storage.service';
 
 const pad = (n: number) => String(n).padStart(3, '0');
 
+/** Sugestão de câmera só é aceita se for um efeito conhecido (dados antigos podem ter lixo). */
+function sugestaoCameraValida(valor: string): EfeitoCamera | '' {
+  return (EFEITO_CAMERA_SLUGS as readonly string[]).includes(valor) ? (valor as EfeitoCamera) : '';
+}
+
+/** Mensagem para a tela: caminho de arquivo, stderr e stack ficam só no log. */
+function erroDeRender(e: unknown): string {
+  const msg = e instanceof Error ? e.message : String(e);
+  if (/ENOENT|no such file or directory/i.test(msg)) {
+    return 'Um arquivo temporário da montagem desapareceu. Monte o vídeo de novo.';
+  }
+  if (/tempo limite|timeout/i.test(msg)) {
+    return 'A montagem passou do tempo limite. Tente de novo ou reduza a duração do vídeo.';
+  }
+  if (/^Faltam (narração|imagem|mídia)/i.test(msg) || /^A cena \d+/i.test(msg)) {
+    return msg.slice(0, 500);
+  }
+  if (/FFmpeg/i.test(msg)) {
+    return 'O FFmpeg não conseguiu montar o vídeo. Tente de novo; se persistir, veja o log da API.';
+  }
+  return msg.slice(0, 500);
+}
+
 /** Mídia ausente ou marcada como desatualizada depois de editar o roteiro. */
 const faltaMidia = (c: {
   audioPath: string | null;
@@ -63,8 +88,20 @@ const faltaMidia = (c: {
 
 @Injectable()
 export class ExportService implements OnModuleInit {
-  /** Progresso (0-100) das montagens em andamento, por exportação. */
-  private readonly progresso = new Map<string, number>();
+  private readonly log = new Logger(ExportService.name);
+
+  /** Progresso (0-100) da montagem, persistido no banco para sobreviver a refresh. */
+  private async marcar(exportId: string, progresso: number, etapa?: string): Promise<void> {
+    await this.prisma.export
+      .update({
+        where: { id: exportId },
+        data: {
+          progresso: Math.max(0, Math.min(100, Math.round(progresso))),
+          ...(etapa ? { etapa } : {}),
+        },
+      })
+      .catch(() => undefined);
+  }
 
   constructor(
     private readonly prisma: PrismaService,
@@ -76,6 +113,15 @@ export class ExportService implements OnModuleInit {
 
   onModuleInit() {
     this.jobs.register('render', (job: Job) => this.renderizar(job.alvoId!));
+  }
+
+  /** Timeout proporcional à duração total: 30 min de vídeo não pode morrer em 2 min. */
+  private timeoutDoProjeto(cenas: { audioDuracaoMs: number | null; duracaoSegundos: number }[]): number {
+    const totalSeg = cenas.reduce(
+      (acc, c) => acc + (c.audioDuracaoMs ?? c.duracaoSegundos * 1000) / 1000,
+      0,
+    );
+    return Math.max(120_000, totalSeg * 4_000 + 120_000);
   }
 
   private async cenasOrdenadas(projectId: string) {
@@ -99,11 +145,17 @@ export class ExportService implements OnModuleInit {
     const { largura, altura } = resolucaoDoFormato(project.formato);
     return {
       mp4: ultimo
-        ? { status: ultimo.status as JobStatus, atualizadoEm: ultimo.createdAt.toISOString(), erro }
+        ? {
+            status: ultimo.status as JobStatus,
+            atualizadoEm: ultimo.createdAt.toISOString(),
+            erro,
+            progresso: ultimo.progresso,
+            etapa: ultimo.etapa,
+          }
         : null,
       progresso:
         ultimo && (ultimo.status === 'fila' || ultimo.status === 'executando')
-          ? (this.progresso.get(ultimo.id) ?? 0)
+          ? ultimo.progresso
           : ultimo?.status === 'concluido'
             ? 100
             : null,
@@ -155,8 +207,10 @@ export class ExportService implements OnModuleInit {
   private async renderizar(exportId: string): Promise<void> {
     const exp = await this.prisma.export.findUnique({ where: { id: exportId } });
     if (!exp) return;
-    await this.prisma.export.update({ where: { id: exportId }, data: { status: 'executando' } });
-    this.progresso.set(exportId, 0);
+    await this.prisma.export.update({
+      where: { id: exportId },
+      data: { status: 'executando', progresso: 0, etapa: 'Preparando mídias', erro: null },
+    });
     try {
       const project = await this.projects.get(exp.projectId);
       const row = await this.prisma.project.findUnique({ where: { id: exp.projectId } });
@@ -198,7 +252,10 @@ export class ExportService implements OnModuleInit {
         `scale=${largura}:${altura}:force_original_aspect_ratio=decrease,` +
         `pad=${largura}:${altura}:(ow-iw)/2:(oh-ih)/2:color=black,format=yuv420p`;
 
-      const mp4 = await this.ffmpeg.comPastaTemporaria(async (dir) => {
+      // O MP4 final pode ter centenas de MB: sai do disco direto para o storage,
+      // ainda dentro da pasta temporária (ela é apagada ao sair do callback).
+      const chave = chaveVideo(exp.projectId);
+      await this.ffmpeg.comPastaTemporaria(async (dir) => {
         const lista: string[] = [];
         for (const [indice, c] of cenas.entries()) {
           let img = join(dir, `img-${pad(c.numero)}.${extDaChave(c.imagemPath!)}`);
@@ -216,15 +273,10 @@ export class ExportService implements OnModuleInit {
           const dur = segundos.toFixed(3);
           if (legendasAtivas) {
             // Pausas reais da narração: usadas para encaixar as trocas de legenda.
-            const saida = await this.ffmpeg.capture([
-              '-i',
-              aud,
-              '-af',
-              'silencedetect=noise=-35dB:d=0.16',
-              '-f',
-              'null',
-              '-',
-            ]);
+            const saida = await this.ffmpeg.capture(
+              ['-i', aud, '-af', 'silencedetect=noise=-35dB:d=0.16', '-f', 'null', '-'],
+              { timeoutMs: Math.max(30_000, segundos * 2_000 + 30_000) },
+            );
             silenciosPorCena.set(c.numero, parsearSilencios(saida, segundos * 1000));
           }
           // Movimento de câmera (Ken Burns); a sugestão da IA pode substituir o modo global.
@@ -267,12 +319,16 @@ export class ExportService implements OnModuleInit {
             '-movflags',
             '+faststart',
             seg,
-          ]);
+          ], { timeoutMs: Math.max(60_000, segundos * 4_000 + 60_000) });
           lista.push(`file '${seg}'`);
           // 80% do contador vem dos clipes; o restante é concatenação, música e legendas.
-          this.progresso.set(exportId, Math.round(((indice + 1) / cenas.length) * 80));
+          await this.marcar(
+            exportId,
+            ((indice + 1) / cenas.length) * 80,
+            `Renderizando cena ${indice + 1} de ${cenas.length}`,
+          );
         }
-        this.progresso.set(exportId, 82);
+        await this.marcar(exportId, 82, 'Unindo os clipes');
         const listaPath = join(dir, 'lista.txt');
         const semMusica = join(dir, 'final.mp4');
         await fs.writeFile(listaPath, lista.join('\n'));
@@ -289,8 +345,8 @@ export class ExportService implements OnModuleInit {
           '-movflags',
           '+faststart',
           semMusica,
-        ]);
-        this.progresso.set(exportId, 86);
+        ], { timeoutMs: this.timeoutDoProjeto(cenas) });
+        await this.marcar(exportId, 86, 'Mixando o áudio');
 
         const total = cenas.reduce(
           (acc, c) => acc + (c.audioDuracaoMs ?? c.duracaoSegundos * 1000) / 1000,
@@ -309,12 +365,17 @@ export class ExportService implements OnModuleInit {
               volume: row.musicaVolume,
               ducking: row.musicaDucking,
             }),
+            { timeoutMs: this.timeoutDoProjeto(cenas) },
           );
           base = comMusica;
         }
-        this.progresso.set(exportId, 90);
+        await this.marcar(exportId, 90, 'Queimando as legendas');
 
-        if (!legendasAtivas) return fs.readFile(base);
+        if (!legendasAtivas) {
+          await this.storage.putArquivo(chave, base);
+          await this.marcar(exportId, 97, 'Finalizando o arquivo');
+          return;
+        }
 
         // Legenda queimada: caixa escura atrás do texto, no traço do projeto e com destaque por palavra.
         const blocos = this.blocosDoProjeto(linhaDoTempo(cenas), silenciosPorCena, opcoesLegenda);
@@ -342,25 +403,27 @@ export class ExportService implements OnModuleInit {
           '-movflags',
           '+faststart',
           comLegendas,
-        ]);
-        this.progresso.set(exportId, 97);
-        return fs.readFile(comLegendas);
+        ], { timeoutMs: this.timeoutDoProjeto(cenas) });
+        await this.storage.putArquivo(chave, comLegendas);
+        await this.marcar(exportId, 97, 'Finalizando o arquivo');
       });
 
-      const chave = chaveVideo(exp.projectId);
-      await this.storage.put(chave, mp4, 'video/mp4');
       await this.prisma.export.update({
         where: { id: exportId },
         data: { status: 'concluido', path: chave },
       });
-      this.progresso.set(exportId, 100);
+      await this.marcar(exportId, 100, '');
     } catch (e) {
+      this.log.error(
+        `Montagem ${exportId} falhou: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`,
+      );
       await this.prisma.export
-        .update({ where: { id: exportId }, data: { status: 'erro' } })
+        .update({
+          where: { id: exportId },
+          data: { status: 'erro', etapa: '', erro: erroDeRender(e) },
+        })
         .catch(() => undefined);
       throw e;
-    } finally {
-      this.progresso.delete(exportId);
     }
   }
 
@@ -409,10 +472,14 @@ export class ExportService implements OnModuleInit {
     const fadeOut = Math.min(3, Math.max(1, total / 6));
     const inicioFadeOut = Math.max(0, total - fadeOut).toFixed(2);
     const narracao = '[0:a]aresample=48000,aformat=channel_layouts=stereo';
-    const musicaFiltro = `[1:a]volume=${volume},aresample=48000,aformat=channel_layouts=stereo[mus]`;
+    // Fade só na música: a narração não pode perder as primeiras/últimas palavras.
+    const musicaFiltro =
+      `[1:a]volume=${volume},aresample=48000,aformat=channel_layouts=stereo,` +
+      `afade=t=in:st=0:d=${fadeIn},afade=t=out:st=${inicioFadeOut}:d=${fadeOut.toFixed(2)}[mus]`;
+    // alimiter evita clipping quando voz + música somam mais que 0 dBFS.
     const mistura =
       'amix=inputs=2:duration=first:dropout_transition=0:normalize=0,' +
-      `afade=t=in:st=0:d=${fadeIn},afade=t=out:st=${inicioFadeOut}:d=${fadeOut.toFixed(2)}[aout]`;
+      'alimiter=limit=0.97:level=false[aout]';
     const grafo = opcoes.ducking
       ? `${narracao},asplit=2[voice][side];${musicaFiltro};` +
         `[mus][side]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=450[duck];` +
@@ -518,22 +585,32 @@ export class ExportService implements OnModuleInit {
         const wav = join(dir, `cena-${pad(cena.numero)}.wav`);
         await fs.writeFile(wav, await this.storage.get(cena.audioPath));
         const duracaoMs = cena.audioDuracaoMs ?? cena.duracaoSegundos * 1000;
-        const saida = await this.ffmpeg.capture([
-          '-i',
-          wav,
-          '-af',
-          'silencedetect=noise=-35dB:d=0.16',
-          '-f',
-          'null',
-          '-',
-        ]);
+        const saida = await this.ffmpeg.capture(
+          ['-i', wav, '-af', 'silencedetect=noise=-35dB:d=0.16', '-f', 'null', '-'],
+          { timeoutMs: Math.max(30_000, (duracaoMs / 1000) * 2_000 + 30_000) },
+        );
         mapa.set(cena.numero, parsearSilencios(saida, duracaoMs));
       }
       return mapa;
     });
   }
 
-  async mp4(projectId: string): Promise<{ data: Buffer; nome: string }> {
+  /** Stream do MP4 (sem carregar o arquivo inteiro na memória). */
+  /**
+   * Stream do MP4 com suporte a `Range` (o navegador busca trechos sem baixar
+   * o arquivo inteiro). Sem `range` entrega o arquivo completo.
+   */
+  async mp4(
+    projectId: string,
+    range?: string,
+  ): Promise<{
+    stream: import('stream').Readable;
+    tamanho: number;
+    nome: string;
+    inicio: number;
+    fim: number;
+    parcial: boolean;
+  }> {
     const project = await this.projects.get(projectId);
     const exp = await this.prisma.export.findFirst({
       where: { projectId, tipo: 'mp4', status: 'concluido' },
@@ -542,7 +619,40 @@ export class ExportService implements OnModuleInit {
     if (!exp?.path) throw new NotFoundException('O vídeo ainda não foi montado.');
     const nome =
       (project.tituloEscolhido || 'video').replace(/[^\p{L}\p{N}]+/gu, '-').slice(0, 60) || 'video';
-    return { data: await this.storage.get(exp.path), nome: `${nome}.mp4` };
+    const tamanho = await this.storage.tamanho(exp.path);
+    const faixa = ExportService.faixaDoRange(range, tamanho);
+    const inicio = faixa?.inicio ?? 0;
+    const fim = faixa?.fim ?? tamanho - 1;
+    const parcial = Boolean(faixa) && (inicio > 0 || fim < tamanho - 1);
+    const stream = await this.storage.criarLeitura(
+      exp.path,
+      parcial ? { inicio, fim } : undefined,
+    );
+    return { stream, tamanho, nome: `${nome}.mp4`, inicio, fim, parcial };
+  }
+
+  /** Interpreta `Range: bytes=inicio-fim` (aceita início aberto, fim aberto e sufixo). */
+  static faixaDoRange(range: string | undefined, tamanho: number): { inicio: number; fim: number } | null {
+    if (!range) return null;
+    const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+    if (!m) return null;
+    const [, a, b] = m;
+    if (!a && !b) return null;
+    let inicio: number;
+    let fim: number;
+    if (!a) {
+      const ultimos = Number(b);
+      if (!Number.isFinite(ultimos) || ultimos <= 0) return null;
+      inicio = Math.max(0, tamanho - ultimos);
+      fim = tamanho - 1;
+    } else {
+      inicio = Number(a);
+      fim = b ? Number(b) : tamanho - 1;
+    }
+    if (!Number.isFinite(inicio) || inicio < 0 || inicio >= tamanho) return null;
+    fim = Math.min(fim, tamanho - 1);
+    if (!Number.isFinite(fim) || fim < inicio) return null;
+    return { inicio, fim };
   }
 
   /** Pacote para editar em outro programa: imagens, áudios, legendas, tempos, thumbnails e textos. */
@@ -627,8 +737,8 @@ export class ExportService implements OnModuleInit {
         audio,
         textoNarrado: c.textoNarrado,
         efeitoCamera:
-          usarSugerida && c.sugestaoCamera
-            ? (c.sugestaoCamera as EfeitoCamera)
+          usarSugerida && sugestaoCameraValida(c.sugestaoCamera)
+            ? sugestaoCameraValida(c.sugestaoCamera)
             : efeitoDaCena(efeito, c.numero),
       });
       cenasManifesto.push({
@@ -637,7 +747,7 @@ export class ExportService implements OnModuleInit {
         duracaoSegundos: c.duracaoSegundos,
         descricaoVisual: c.descricaoVisual,
         promptImagem: c.promptImagem,
-        sugestaoCamera: c.sugestaoCamera,
+        sugestaoCamera: sugestaoCameraValida(c.sugestaoCamera),
         alertaImagem: c.alertaImagem,
         statusNarracao: c.statusNarracao,
         statusImagem: c.statusImagem,

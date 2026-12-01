@@ -8,6 +8,7 @@ import {
   updateProvedorIaSchema,
   UpdateProvedorIaInput,
 } from '@yt/shared';
+import { SomenteAdmin } from '../auth/decorators';
 import { ZodValidationPipe } from '../projects/zod-validation.pipe';
 import { SettingsService } from './settings.service';
 
@@ -21,6 +22,8 @@ export class SettingsController {
     return this.settings.obter();
   }
 
+  /** Só administradores trocam chaves; qualquer usuário pode ver o estado mascarado. */
+  @SomenteAdmin()
   @Put(':provedor')
   update(
     @Param('provedor') provedor: ProvedorIa,
@@ -29,6 +32,7 @@ export class SettingsController {
     return this.settings.atualizar(provedor, body);
   }
 
+  @SomenteAdmin()
   @Post('testar')
   testar(@Body(new ZodValidationPipe(testarProvedorIaSchema)) body: TestarProvedorIaInput) {
     return this.settings.testar(body.provedor);

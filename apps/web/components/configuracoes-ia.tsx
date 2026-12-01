@@ -109,9 +109,12 @@ function rascunhosDe(d: AiSettingsDto | null): Record<string, Rascunho> {
 export function ConfiguracoesIa({
   inicial = null,
   erroInicial = '',
+  podeEditar = true,
 }: {
   inicial?: AiSettingsDto | null;
   erroInicial?: string;
+  /** Somente administradores alteram chaves/modelos; os demais veem o estado. */
+  podeEditar?: boolean;
 }) {
   const [dados, setDados] = useState<AiSettingsDto | null>(inicial);
   const [rascunhos, setRascunhos] = useState<Record<string, Rascunho>>(() => rascunhosDe(inicial));
@@ -264,6 +267,14 @@ export function ConfiguracoesIa({
 
   return (
     <div className="mt-6">
+      {!podeEditar && (
+        <Alert
+          variant="info"
+          className="mb-4"
+          title="Somente leitura"
+          description="Só administradores podem trocar chaves e modelos de IA. Peça a um administrador para ajustar estas configurações."
+        />
+      )}
       {/* Resumo da fila: quem é chamado primeiro, e quem assume se falhar. */}
       <section aria-labelledby="fila-titulo" className="rounded-xl border border-border-soft bg-panel/60 p-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -309,6 +320,7 @@ export function ConfiguracoesIa({
         </p>
       </section>
 
+      <fieldset className="contents" disabled={!podeEditar}>
       <ul className="mt-5 grid gap-4">
         {dados.provedores.map((p, i) => {
           const r = rascunhos[p.id];
@@ -488,6 +500,7 @@ export function ConfiguracoesIa({
           );
         })}
       </ul>
+      </fieldset>
 
       <Dialog
         open={dialogo !== null}

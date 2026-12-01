@@ -85,12 +85,12 @@ export class TitlesService {
 
   /**
    * Usa o título/ideia digitado na etapa 1 como título do vídeo, sem passar
-   * pela geração por IA. Limita a 100 caracteres (mesmo limite do
-   * `tituloEscolhido`).
+   * pela geração por IA. Limita a `MAX_TITULO`, o mesmo limite do
+   * `tituloEscolhido` e do editor da etapa 2.
    */
   async usarIdeia(projectId: string): Promise<TitleDto[]> {
     const project = await this.projects.get(projectId);
-    const ideia = project.ideia.trim().slice(0, 100).trim();
+    const ideia = project.ideia.trim().slice(0, MAX_TITULO).trim();
     if (!ideia) {
       throw new BadRequestException(
         'A etapa 1 não tem um título ou ideia. Volte lá e preencha o campo "Título ou ideia (opcional)".',

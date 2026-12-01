@@ -10,11 +10,12 @@ import {
 } from '@yt/shared';
 import { PrismaService } from '../prisma/prisma.service';
 import { amigavel, DICA_CONFIGURACOES } from '../ai/erros-ia';
+import { cifrar, criptografiaDisponivel, decifrar, ehSegredo } from '../common/cripto';
 
-/** Resumo da chave para exibir na tela sem revelar o valor ("AIza…xyz4"). */
+/** Resumo da chave para exibir na tela sem revelar o valor ("••••xyz4"). */
 function resumoChave(chave: string): string {
   if (chave.length <= 8) return '••••';
-  return `${chave.slice(0, 4)}…${chave.slice(-4)}`;
+  return `••••${chave.slice(-4)}`;
 }
 
 /**
@@ -34,17 +35,22 @@ export class SettingsService {
   /** Valor efetivo de uma variável (banco primeiro, depois .env). */
   async valor(variavel: string): Promise<string> {
     const salvo = await this.prisma.setting.findUnique({ where: { chave: variavel } });
-    if (salvo) return salvo.valor;
+    if (salvo) {
+      const texto = decifrar(salvo.valor, salvo.criptografado);
+      // Linha vazia não deve "esconder" a variável do .env.
+      if (texto) return texto;
+    }
     return this.config.get<string>(variavel) ?? '';
   }
 
   /** Composição de um campo: valor + de onde veio (+ resumo, para chave). */
   private async campo(variavel: string, comResumo = false): Promise<CampoConfigIa> {
     const salvo = await this.prisma.setting.findUnique({ where: { chave: variavel } });
-    const valor = salvo ? salvo.valor : (this.config.get<string>(variavel) ?? '');
+    const doBanco = salvo ? decifrar(salvo.valor, salvo.criptografado) : '';
+    const valor = doBanco || (this.config.get<string>(variavel) ?? '');
     const origem: CampoConfigIa['origem'] = salvo ? 'salvo' : valor ? 'env' : 'nenhuma';
     if (comResumo) {
-      // A chave nunca sai do backend: o navegador recebe só o resumo ("AIza…xyz4").
+      // A chave nunca sai do backend: o navegador recebe só o resumo ("••••xyz4").
       return { valor: '', origem, ...(valor ? { resumo: resumoChave(valor) } : {}) };
     }
     return { valor, origem };
@@ -100,10 +106,17 @@ export class SettingsService {
   }
 
   private async salvar(chave: string, valor: string): Promise<void> {
+    const segredo = ehSegredo(chave);
+    if (segredo && !criptografiaDisponivel()) {
+      this.log.warn(
+        `SETTINGS_SECRET não configurado: ${chave} será gravada em claro. Defina SETTINGS_SECRET (>=16 caracteres).`,
+      );
+    }
+    const gravado = segredo ? cifrar(valor) : { valor, criptografado: false };
     await this.prisma.setting.upsert({
       where: { chave },
-      create: { chave, valor },
-      update: { valor },
+      create: { chave, valor: gravado.valor, criptografado: gravado.criptografado },
+      update: { valor: gravado.valor, criptografado: gravado.criptografado },
     });
   }
 
@@ -149,12 +162,11 @@ export class SettingsService {
     });
 
     if (provedor === 'gemini') {
-      const url =
-        `https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent` +
-        `?key=${chave}`;
+      // A chave vai no cabeçalho (não na URL) para não vazar em logs/proxies.
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelo)}:generateContent`;
       const res = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': chave },
         body: corpo,
         signal: AbortSignal.timeout(30_000),
       });

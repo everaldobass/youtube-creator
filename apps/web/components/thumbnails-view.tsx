@@ -7,6 +7,7 @@ import {
   MAX_PALAVRAS_THUMB,
   TOTAL_THUMBNAILS,
   contarPalavras,
+  type ProjectDto,
   type ThumbnailDto,
   type ThumbnailsResponse,
 } from '@yt/shared';
@@ -17,8 +18,21 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { API_URL, patch, post } from '@/lib/client-api';
+import { API_URL, apiFetch, patch, post } from '@/lib/client-api';
 import { cn } from '@/lib/utils';
+
+/** Nome de arquivo seguro para o download (sem acentos, espaços ou caracteres estranhos). */
+function arquivoSeguro(texto: string): string {
+  return (
+    texto
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-zA-Z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .toLowerCase()
+      .slice(0, 60) || 'projeto'
+  );
+}
 
 const MIMES = ['image/png', 'image/jpeg', 'image/webp'] as const;
 
@@ -94,7 +108,7 @@ export function ThumbnailsView({
     }
   }
 
-  /** Salva os textos editados (se mudaram) e baixa todos os prompts em um único arquivo. */
+  /** Salva os textos editados (se mudaram) e baixa um .md com prompts do Flow e checklist de CTR. */
   async function exportarPrompts() {
     setErro(null);
     setExportando(true);
@@ -108,14 +122,55 @@ export function ThumbnailsView({
       }
       setData(atual);
       if (atual.thumbnails.length === 0) return;
-      const conteudo = atual.thumbnails
-        .map((t) => `# Variação ${t.variacao} — ${t.textoNaImagem}\n\n${t.promptImagem}`)
-        .join(`\n\n${'-'.repeat(60)}\n\n`);
-      const blob = new Blob([`${conteudo}\n`], { type: 'text/plain;charset=utf-8' });
+
+      // Título do projeto é opcional: se a chamada falhar, exporta sem ele.
+      let titulo = '';
+      try {
+        const projeto = await apiFetch<ProjectDto>(`/projects/${projectId}`);
+        titulo = projeto.tituloEscolhido;
+      } catch {
+        titulo = '';
+      }
+
+      const dataHora = new Date().toLocaleString('pt-BR');
+      const blocos = atual.thumbnails.map((t) => {
+        const status = t.escolhida ? '✅ escolhida' : t.temImagem ? 'imagem enviada' : 'sem imagem';
+        return [
+          `## Variação ${t.variacao} — ${t.textoNaImagem}`,
+          '',
+          `- Status: ${status}`,
+          `- Texto na imagem: ${t.textoNaImagem} (${contarPalavras(t.textoNaImagem)} de ${MAX_PALAVRAS_THUMB} palavras)`,
+          '',
+          '### Prompt (Google Flow / Nano Banana)',
+          '',
+          '```text',
+          t.promptImagem,
+          '```',
+        ].join('\n');
+      });
+
+      const conteudo = [
+        `# Thumbnails${titulo ? ` — ${titulo}` : ''}`,
+        '',
+        `Exportado do YouStudio em ${dataHora}. Gere cada variação em **1280×720** no Google Flow / Nano Banana usando o prompt abaixo, envie no app e compare o CTR.`,
+        '',
+        ...blocos,
+        '',
+        '## Checklist de CTR',
+        '',
+        '- [ ] Teste as variações por A/B em imagens próprias (não publice várias versões do mesmo vídeo).',
+        '- [ ] Compare as impressões nos primeiros 24–48 h no YouTube Studio (Testes de thumbnail).',
+        '- [ ] Mantenha o texto com no máximo 10 palavras e legível em tela pequena.',
+        '- [ ] Cheque contraste entre texto e fundo antes de publicar.',
+        '- [ ] Reavaliou o CTR depois da primeira semana? Se baixo, troque a variação vencedora.',
+        '',
+      ].join('\n');
+
+      const blob = new Blob([conteudo], { type: 'text/markdown;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = 'prompts-thumbnails.txt';
+      link.download = titulo ? `${arquivoSeguro(titulo)}-thumbnails.md` : 'thumbnails.md';
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -191,7 +246,7 @@ export function ThumbnailsView({
               disabled={exportando || data.thumbnails.length === 0}
             >
               <FileDown className="size-4" />
-              {exportando ? 'Exportando...' : 'Exportar prompts'}
+              {exportando ? 'Exportando...' : 'Exportar .md'}
             </Button>
             <Button variant="ai" onClick={gerarTodas} disabled={gerando}>
               <Sparkles className="size-4" />
