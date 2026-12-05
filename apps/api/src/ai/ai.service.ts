@@ -455,13 +455,14 @@ export class AiService {
     idioma: Idioma = 'pt-BR',
     velocidade = 97,
   ): Promise<AudioGerado> {
-    const apiKey = process.env.FISH_API_KEY;
-    const referenceId = process.env.FISH_VOICE_ID;
-    const model = process.env.FISH_MODEL_TTS || 's2.1-pro-free';
+    // O valor salvo na tela de Configurações tem prioridade sobre o .env.
+    const apiKey = await this.settings.valor('FISH_API_KEY');
+    const referenceId = await this.settings.valor('FISH_VOICE_ID');
+    const model = (await this.settings.valor('FISH_MODEL_TTS')) || 's2.1-pro-free';
 
     if (!apiKey || !referenceId) {
       throw new ServiceUnavailableException(
-        'Defina FISH_API_KEY e FISH_VOICE_ID em apps/api/.env e reinicie a API.',
+        'Defina FISH_API_KEY e FISH_VOICE_ID em Configurações (narração) ou em apps/api/.env.',
       );
     }
     const limpo = text.trim();

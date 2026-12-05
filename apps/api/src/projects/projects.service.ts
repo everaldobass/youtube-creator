@@ -12,7 +12,10 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { STORAGE_DRIVER, StorageDriver } from '../storage/storage.service';
 
-function toDto(p: Project): ProjectDto {
+/** Projeto com a playlist preenchida (o nome vem junto para a tela). */
+type ProjectComPlaylist = Project & { playlist: { nome: string } | null };
+
+function toDto(p: ProjectComPlaylist): ProjectDto {
   return {
     id: p.id,
     ideia: p.ideia,
@@ -21,6 +24,8 @@ function toDto(p: Project): ProjectDto {
     formato: p.formato as ProjectDto['formato'],
     duracaoMinutos: p.duracaoMinutos,
     idioma: p.idioma as ProjectDto['idioma'],
+    playlistId: p.playlistId,
+    playlistNome: p.playlist?.nome ?? '',
     tituloEscolhido: p.tituloEscolhido,
     vozNome: p.vozNome,
     vozInstrucaoTom: p.vozInstrucaoTom,
@@ -69,21 +74,41 @@ export class ProjectsService {
     const rows = await this.prisma.project.findMany({
       where: { userId },
       orderBy: { updatedAt: 'desc' },
+      include: { playlist: { select: { nome: true } } },
     });
     return rows.map(toDto);
   }
 
   async get(id: string): Promise<ProjectDto> {
     const userId = this.prisma.usuarioAtualId();
-    const row = await this.prisma.project.findFirst({ where: { id, userId } });
+    const row = await this.prisma.project.findFirst({
+      where: { id, userId },
+      include: { playlist: { select: { nome: true } } },
+    });
     if (!row) throw new NotFoundException('Projeto não encontrado');
     return toDto(row);
+  }
+
+  /** Confere que a playlist pertence ao usuário antes de atribuir o vídeo. */
+  private async validarPlaylist(playlistId: string | null | undefined): Promise<void> {
+    if (playlistId === undefined || playlistId === null || playlistId === '') return;
+    const userId = this.prisma.usuarioAtualId();
+    const existe = await this.prisma.playlist.findFirst({ where: { id: playlistId, userId } });
+    if (!existe) throw new BadRequestException('Playlist inválida.');
   }
 
   async create(input: CreateProjectInput): Promise<ProjectDto> {
     this.validarDuracao(input.formato, input.duracaoMinutos);
     const userId = this.prisma.usuarioAtualId();
-    const row = await this.prisma.project.create({ data: { ...input, userId } });
+    await this.validarPlaylist(input.playlistId);
+    const row = await this.prisma.project.create({
+      data: {
+        ...input,
+        ...(input.playlistId === '' ? { playlistId: null } : {}),
+        userId,
+      },
+      include: { playlist: { select: { nome: true } } },
+    });
     return toDto(row);
   }
 
@@ -93,7 +118,15 @@ export class ProjectsService {
       input.formato ?? project.formato,
       input.duracaoMinutos ?? project.duracaoMinutos,
     );
-    const row = await this.prisma.project.update({ where: { id }, data: input });
+    await this.validarPlaylist(input.playlistId);
+    const row = await this.prisma.project.update({
+      where: { id },
+      data: {
+        ...input,
+        ...(input.playlistId === '' ? { playlistId: null } : {}),
+      },
+      include: { playlist: { select: { nome: true } } },
+    });
     return toDto(row);
   }
 
@@ -106,7 +139,11 @@ export class ProjectsService {
     }
     const proxima = proximaEtapa(etapa);
     if (STEP_SLUGS.indexOf(proxima) <= atual) return project;
-    const row = await this.prisma.project.update({ where: { id }, data: { etapaAtual: proxima } });
+    const row = await this.prisma.project.update({
+      where: { id },
+      data: { etapaAtual: proxima },
+      include: { playlist: { select: { nome: true } } },
+    });
     return toDto(row);
   }
 
@@ -123,6 +160,9 @@ export class ProjectsService {
       updatedAt: _u,
       revisaoFinalEm: _r,
       editorialStatus: _e,
+      // Nome da playlist é campo de leitura (vem da relação); a cópia guarda
+      // apenas o id, que continua válido porque a cópia é do mesmo usuário.
+      playlistNome: _pn,
       ...rest
     } = original;
 
@@ -150,6 +190,7 @@ export class ProjectsService {
           editorialStatus: 'nao_revisado',
           ideia: rest.ideia ? `${rest.ideia} (cópia)` : '',
         },
+        include: { playlist: { select: { nome: true } } },
       });
       if (titles.length) {
         await tx.title.createMany({

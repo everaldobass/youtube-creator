@@ -4,8 +4,10 @@ import { notFound } from 'next/navigation';
 import {
   NOME_COOKIE_SESSAO,
   type AiSettingsDto,
+  type PlaylistDto,
   type ProjectDto,
   type UserDto,
+  type UsuariosListaDto,
 } from '@yt/shared';
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
@@ -62,6 +64,8 @@ export const api = {
   duplicateProject: (id: string) => request<ProjectDto>(`/projects/${id}/duplicate`, { method: 'POST' }),
   deleteProject: (id: string) => request<void>(`/projects/${id}`, { method: 'DELETE' }),
   aiSettings: () => request<AiSettingsDto>('/settings/ai'),
+  listUsers: () => request<UsuariosListaDto>('/usuarios'),
+  listPlaylists: () => request<PlaylistDto[]>('/playlists'),
 };
 
 import type {

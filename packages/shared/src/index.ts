@@ -142,6 +142,8 @@ export const createProjectSchema = z.object({
   formato: z.enum(FORMATOS).default('longo'),
   duracaoMinutos: z.number().int().min(1).max(30).default(30),
   idioma: z.enum(IDIOMAS).default('pt-BR'),
+  /** Playlist à qual o vídeo pertence; null = sem playlist. */
+  playlistId: z.string().trim().max(60).nullable().optional(),
   vozNome: z.string().max(60).default('voz-masculina-1'),
   narracaoNatural: z.boolean().default(true),
   narracaoVelocidade: z
@@ -189,6 +191,10 @@ export interface ProjectDto {
   formato: Formato;
   duracaoMinutos: number;
   idioma: Idioma;
+  /** Playlist à qual o vídeo pertence (null = sem playlist). */
+  playlistId: string | null;
+  /** Nome da playlist, preenchido pelo backend (evita uma segunda consulta na tela). */
+  playlistNome: string;
   tituloEscolhido: string;
   vozNome: string;
   vozInstrucaoTom: string;
@@ -214,6 +220,29 @@ export interface ProjectDto {
   createdAt: string;
   updatedAt: string;
 }
+
+// ---------------------------------------------------------------------------
+// Playlists — agrupamento de vídeos do próprio usuário
+// ---------------------------------------------------------------------------
+
+export interface PlaylistDto {
+  id: string;
+  nome: string;
+  descricao: string;
+  /** Quantos vídeos estão nesta playlist. */
+  videos: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const criarPlaylistSchema = z.object({
+  nome: z.string().trim().min(2, 'Informe o nome da playlist').max(80),
+  descricao: z.string().trim().max(300).default(''),
+});
+export type CriarPlaylistInput = z.infer<typeof criarPlaylistSchema>;
+
+export const atualizarPlaylistSchema = criarPlaylistSchema.partial();
+export type AtualizarPlaylistInput = z.infer<typeof atualizarPlaylistSchema>;
 
 // ---------------------------------------------------------------------------
 // Fase 1: títulos e roteiro
@@ -921,8 +950,32 @@ export interface ProvedorIaConfigDto {
   };
 }
 
+/**
+ * Fish Audio é o TTS da narração: não entra na fila de fallback de texto,
+ * mas usa o mesmo mecanismo (valor salvo na tela > arquivo .env).
+ */
+export const FISH_IA = {
+  varChave: 'FISH_API_KEY',
+  varVoz: 'FISH_VOICE_ID',
+  varModelo: 'FISH_MODEL_TTS',
+} as const;
+
+export interface NarracaoIaConfigDto {
+  nome: string;
+  /** true quando há chave + voz: a narração pode ser gerada. */
+  ativo: boolean;
+  campos: {
+    /** Segredo: o backend só envia o resumo ("••••xyz4"). */
+    chave: CampoConfigIa;
+    voz: CampoConfigIa;
+    modelo: CampoConfigIa;
+  };
+}
+
 export interface AiSettingsDto {
   provedores: ProvedorIaConfigDto[];
+  /** Configuração da narração (Fish Audio). */
+  narracao: NarracaoIaConfigDto;
 }
 
 /**
@@ -941,6 +994,20 @@ export type UpdateProvedorIaInput = z.infer<typeof updateProvedorIaSchema>;
 
 export const testarProvedorIaSchema = z.object({ provedor: z.enum(PROVEDORES_IA) });
 export type TestarProvedorIaInput = z.infer<typeof testarProvedorIaSchema>;
+
+/**
+ * PUT /settings/ai/narracao — campos ausentes não são alterados.
+ * `limparChave` apaga a chave salva na tela; `restaurarEnv` apaga chave,
+ * voz e modelo para voltar ao que está no arquivo .env.
+ */
+export const updateNarracaoIaSchema = z.object({
+  voz: z.string().trim().max(120).optional(),
+  modelo: z.string().trim().max(120).optional(),
+  apiKey: z.string().trim().max(400).optional(),
+  limparChave: z.boolean().optional(),
+  restaurarEnv: z.boolean().optional(),
+});
+export type UpdateNarracaoIaInput = z.infer<typeof updateNarracaoIaSchema>;
 
 // ---------------------------------------------------------------------------
 // Pacote do projeto (.zip) — exportar e importar para continuar editando
@@ -1251,3 +1318,53 @@ export interface ForgotPasswordResponse {
 }
 
 export const NOME_COOKIE_SESSAO = 'ytc_sessao';
+
+// ---------------------------------------------------------------------------
+// Administração de usuários (CRUD restrito a administradores)
+// ---------------------------------------------------------------------------
+
+/** Filtros da listagem; chegam como query string, então o boolean vem em texto. */
+export const listarUsuariosSchema = z.object({
+  busca: z.string().trim().max(120).optional(),
+  papel: z.enum(['usuario', 'admin']).optional(),
+  ativo: z.enum(['true', 'false']).optional(),
+});
+export type ListarUsuariosInput = z.infer<typeof listarUsuariosSchema>;
+
+export const criarUsuarioSchema = z.object({
+  nome: z.string().trim().min(2, 'Informe o nome').max(80),
+  email: emailSchema,
+  senha: senhaSchema,
+  papel: z.enum(['usuario', 'admin']).default('usuario'),
+  ativo: z.boolean().default(true),
+});
+export type CriarUsuarioInput = z.infer<typeof criarUsuarioSchema>;
+
+export const atualizarUsuarioSchema = z.object({
+  nome: z.string().trim().min(2, 'Informe o nome').max(80).optional(),
+  email: emailSchema.optional(),
+  /** Enviar `senha` troca a senha do usuário e revoga as sessões dele. */
+  senha: senhaSchema.optional(),
+  papel: z.enum(['usuario', 'admin']).optional(),
+  ativo: z.boolean().optional(),
+});
+export type AtualizarUsuarioInput = z.infer<typeof atualizarUsuarioSchema>;
+
+export interface UsuarioAdminDto {
+  id: string;
+  nome: string;
+  email: string;
+  papel: Papel;
+  ativo: boolean;
+  createdAt: string;
+  updatedAt: string;
+  /** Quantos projetos o usuário tem. */
+  projetos: number;
+  /** Sessões abertas (não revogadas e não expiradas). */
+  sessoesAtivas: number;
+}
+
+export interface UsuariosListaDto {
+  usuarios: UsuarioAdminDto[];
+  total: number;
+}

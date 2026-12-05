@@ -1,24 +1,26 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Check, Eraser, Mic, Sparkles } from 'lucide-react';
+import { Check, Eraser, ListVideo, Loader2, Mic, Plus, Sparkles } from 'lucide-react';
 import {
   LIMITES_FORMATO,
   IDIOMAS,
   IDIOMA_INFO,
   type Formato,
   type Idioma,
+  type PlaylistDto,
   type ProjectDto,
 } from '@yt/shared';
 import { ErrorBox } from '@/components/error-box';
 import { StepHeader } from '@/components/step-header';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { patch, post } from '@/lib/client-api';
+import { apiFetch, patch, post } from '@/lib/client-api';
 import { cn } from '@/lib/utils';
 
 type Estado = 'salvo' | 'salvando' | 'erro';
@@ -53,11 +55,32 @@ export function DefinicoesForm({ project }: { project: ProjectDto }) {
     publico: project.publico,
     duracaoMinutos: project.duracaoMinutos,
     vozNome: project.vozNome,
+    playlistId: project.playlistId ?? '',
   });
   const [estado, setEstado] = useState<Estado>('salvo');
   const [erro, setErro] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const primeira = useRef(true);
+
+  // Playlists do usuário: o seletor da etapa 1 mostra as que já existem.
+  const [playlists, setPlaylists] = useState<PlaylistDto[]>([]);
+  const [dialogoPlaylist, setDialogoPlaylist] = useState(false);
+  const [nomePlaylist, setNomePlaylist] = useState('');
+  const [criandoPlaylist, setCriandoPlaylist] = useState(false);
+  const [erroPlaylist, setErroPlaylist] = useState('');
+
+  const carregarPlaylists = useCallback(async () => {
+    try {
+      setPlaylists(await apiFetch<PlaylistDto[]>('/playlists'));
+    } catch {
+      // Sem playlists não dá para_groupar: o seletor fica apenas com "Sem playlist".
+      setPlaylists([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void carregarPlaylists();
+  }, [carregarPlaylists]);
 
   const maxMinutos = form.formato === 'shorts' ? 2 : LIMITES_FORMATO.longo.maxMinutos;
   const presets = form.formato === 'shorts' ? [1, 2] : [5, 10, 15, 20, 30];
@@ -100,6 +123,27 @@ export function DefinicoesForm({ project }: { project: ProjectDto }) {
     }, 600);
     return () => clearTimeout(t);
   }, [form, project.id]);
+
+  /** Cria a playlist e já seleciona ela no vídeo. */
+  async function criarPlaylist() {
+    if (!nomePlaylist.trim()) return;
+    setCriandoPlaylist(true);
+    setErroPlaylist('');
+    try {
+      const criada = await post<PlaylistDto>('/playlists', {
+        nome: nomePlaylist.trim(),
+        descricao: '',
+      });
+      await carregarPlaylists();
+      set('playlistId', criada.id);
+      setDialogoPlaylist(false);
+      setNomePlaylist('');
+    } catch (e) {
+      setErroPlaylist(e instanceof Error ? e.message : 'Não foi possível criar a playlist.');
+    } finally {
+      setCriandoPlaylist(false);
+    }
+  }
 
   const podeContinuar = form.tema.trim().length > 0 || form.ideia.trim().length > 0;
 
@@ -305,6 +349,56 @@ export function DefinicoesForm({ project }: { project: ProjectDto }) {
         </Card>
 
         <Card>
+          <CardContent className="p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold">Playlist</h2>
+                <p className="mt-0.5 text-[11px] text-muted-foreground">
+                  Agrupa este vídeo com os outros da mesma série ou tema.
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setErroPlaylist('');
+                  setDialogoPlaylist(true);
+                }}
+              >
+                <Plus className="size-4" /> Nova playlist
+              </Button>
+            </div>
+
+            <div className="mt-4">
+              <Label htmlFor="playlist" className="mb-1.5">
+                Este vídeo pertence a
+              </Label>
+              <div className="relative">
+                <ListVideo className="pointer-events-none absolute left-3 top-3 size-4 text-muted-foreground" />
+                <select
+                  id="playlist"
+                  value={form.playlistId}
+                  onChange={(e) => set('playlistId', e.target.value)}
+                  className="h-10 w-full rounded-md border border-border bg-panel pl-9 pr-3 text-sm"
+                >
+                  <option value="">Sem playlist</option>
+                  {playlists.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.nome} ({p.videos})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
+                A tela “Meus vídeos” mostra os grupos com o nome da playlist. Trocar a playlist não
+                muda o conteúdo do vídeo.
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
           <CardContent className="grid gap-6 p-4 sm:p-5 lg:grid-cols-2">
             <div>
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -369,6 +463,44 @@ export function DefinicoesForm({ project }: { project: ProjectDto }) {
           <ErrorBox message={erro} onRetry={continuar} />
         </div>
       )}
+
+      {/* Criar playlist sem sair da etapa 1 */}
+      <Dialog
+        open={dialogoPlaylist}
+        onClose={() => setDialogoPlaylist(false)}
+        title="Nova playlist"
+        description="Dê um nome ao agrupamento de vídeos. Ex.: “Cultura Popular”, “O Protagonista”."
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setDialogoPlaylist(false)}>
+              Cancelar
+            </Button>
+            <Button type="button" onClick={criarPlaylist} disabled={criandoPlaylist}>
+              {criandoPlaylist ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-4" />}
+              {criandoPlaylist ? 'Criando…' : 'Criar e selecionar'}
+            </Button>
+          </>
+        }
+      >
+        <div className="grid gap-3">
+          <div>
+            <Label htmlFor="nova-playlist">Nome da playlist</Label>
+            <Input
+              id="nova-playlist"
+              value={nomePlaylist}
+              onChange={(e) => setNomePlaylist(e.target.value)}
+              placeholder="Ex.: Cultura Popular"
+              maxLength={80}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void criarPlaylist();
+              }}
+            />
+          </div>
+          {erroPlaylist && (
+            <p className="text-[12px] text-danger">{erroPlaylist}</p>
+          )}
+        </div>
+      </Dialog>
     </div>
   );
 }

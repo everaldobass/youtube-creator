@@ -24,8 +24,17 @@ function progresso(etapa: string) {
 /**
  * Lista de projetos com confirmação de exclusão e desfazer.
  * A exclusão é adiada por alguns segundos; "Desfazer" cancela o agendamento.
+ *
+ * `semEstadoVazio`: usado quando o grid é renderizado dentro de um grupo do
+ * dashboard — o estado vazio é mostrado uma vez só, pela tela inteira.
  */
-export function ProjectsGrid({ projects }: { projects: ProjectCard[] }) {
+export function ProjectsGrid({
+  projects,
+  semEstadoVazio = false,
+}: {
+  projects: ProjectCard[];
+  semEstadoVazio?: boolean;
+}) {
   const router = useRouter();
   const [ocultos, setOcultos] = useState<Set<string>>(new Set());
   const [duplicando, setDuplicando] = useState<string | null>(null);
@@ -94,6 +103,7 @@ export function ProjectsGrid({ projects }: { projects: ProjectCard[] }) {
   }
 
   if (visiveis.length === 0) {
+    if (semEstadoVazio) return null;
     return (
       <Card className="mx-auto mt-8 max-w-xl text-center">
         <CardContent className="flex flex-col items-center gap-3 py-12">

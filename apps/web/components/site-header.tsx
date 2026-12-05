@@ -3,15 +3,18 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Clapperboard, ListVideo, LogOut, Menu, Plus, Settings2, UserRound, X } from 'lucide-react';
+import { Clapperboard, Library, ListVideo, LogOut, Menu, Settings2, Users, UserRound, X } from 'lucide-react';
 import type { UserDto } from '@yt/shared';
-import { createDraftProject, logout } from '@/app/actions';
+import { logout } from '@/app/actions';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
 const LINKS = [
-  { href: '/', label: 'Meus vídeos', icon: ListVideo },
-  { href: '/configuracoes', label: 'Configurações', icon: Settings2 },
+  { href: '/', label: 'Meus vídeos', icon: ListVideo, somenteAdmin: false },
+  { href: '/playlists', label: 'Playlists', icon: Library, somenteAdmin: false },
+  { href: '/configuracoes', label: 'Configurações', icon: Settings2, somenteAdmin: false },
+  // A gestão de contas é exclusiva de administradores.
+  { href: '/usuarios', label: 'Usuários', icon: Users, somenteAdmin: true },
 ] as const;
 
 /** Menu fixo no topo. Abaixo de 640 px os links vivem numa gaveta aberta pelo botão de menu. */
@@ -31,6 +34,9 @@ export function SiteHeader({ usuario }: { usuario: UserDto | null }) {
   const ativo = (href: string) =>
     href === '/' ? pathname === '/' : pathname.startsWith(href);
 
+  // "Usuários" só entra no menu para administradores.
+  const links = LINKS.filter((l) => !l.somenteAdmin || usuario?.papel === 'admin');
+
   return (
     <header className="fixed inset-x-0 top-0 z-50 border-b border-border-soft bg-background/85 backdrop-blur-xl">
       <div className="mx-auto flex h-16 w-full max-w-[1320px] items-center gap-3 px-4 sm:px-6 lg:px-8">
@@ -48,7 +54,7 @@ export function SiteHeader({ usuario }: { usuario: UserDto | null }) {
         </Link>
 
         <nav className="ml-auto hidden items-center gap-1 sm:flex" aria-label="Navegação principal">
-          {LINKS.map(({ href, label, icon: Icon }) => {
+          {links.map(({ href, label, icon: Icon }) => {
             const atual = ativo(href);
             return (
               <Link
@@ -74,15 +80,6 @@ export function SiteHeader({ usuario }: { usuario: UserDto | null }) {
             );
           })}
         </nav>
-
-        <form action={createDraftProject} className="ml-auto sm:ml-1">
-          <Button type="submit" size="sm" className="hidden sm:inline-flex">
-            <Plus className="size-4" /> Novo vídeo
-          </Button>
-          <Button type="submit" size="icon-sm" className="sm:hidden" aria-label="Novo vídeo">
-            <Plus className="size-4" />
-          </Button>
-        </form>
 
         {usuario && (
           <div className="hidden items-center gap-2 sm:flex">
@@ -127,7 +124,7 @@ export function SiteHeader({ usuario }: { usuario: UserDto | null }) {
           className="animate-surgir border-t border-border-soft bg-panel px-4 py-3 sm:hidden"
         >
           <ul className="space-y-1">
-            {LINKS.map(({ href, label, icon: Icon }) => {
+            {links.map(({ href, label, icon: Icon }) => {
               const atual = ativo(href);
               return (
                 <li key={href}>

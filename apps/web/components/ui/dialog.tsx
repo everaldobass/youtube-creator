@@ -34,6 +34,11 @@ export function Dialog({
 }) {
   const caixa = useRef<HTMLDivElement>(null);
   const anterior = useRef<Element | null>(null);
+  // `onClose` costuma ser uma arrow function inline: muda de identidade a cada
+  // render do pai. Guardá-la num ref evita refazer o efeito (e roubar o foco)
+  // enquanto o usuário digita dentro do diálogo.
+  const fecharRef = useRef(onClose);
+  fecharRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
@@ -42,17 +47,30 @@ export function Dialog({
     document.body.style.overflow = 'hidden';
 
     const focar = () => {
-      const alvo = caixa.current?.querySelector<HTMLElement>(
-        '[data-autofocus], button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+      if (!caixa.current) return;
+      // O foco já está dentro do diálogo (o usuário está digitando): não mexe.
+      if (caixa.current.contains(document.activeElement)) return;
+      // Prioridade: campo marcado > primeiro campo de formulário > primeiro
+      // botão do rodapé > primeiro botão. O botão de fechar vem antes no DOM,
+      // mas nunca deve ser o primeiro alvo do foco.
+      const marcado = caixa.current.querySelector<HTMLElement>('[data-autofocus]');
+      const campo = caixa.current.querySelector<HTMLElement>(
+        'input:not([type="hidden"]), select, textarea',
       );
-      (alvo ?? caixa.current)?.focus();
+      // No rodapé, o primeiro botão é o "Cancelar": é o alvo seguro numa
+      // confirmação (Enter não dispara a ação destrutiva).
+      const rodape = caixa.current.querySelector<HTMLElement>(
+        '[data-dialog-footer] button, [data-dialog-footer] [href]',
+      );
+      const botao = caixa.current.querySelector<HTMLElement>('button, [href]');
+      (marcado ?? campo ?? rodape ?? botao ?? caixa.current)?.focus();
     };
     const t = window.setTimeout(focar, 20);
 
     const aoTeclar = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        fecharRef.current();
         return;
       }
       if (e.key !== 'Tab' || !caixa.current) return;
@@ -80,7 +98,7 @@ export function Dialog({
       document.body.style.overflow = overflow;
       (anterior.current as HTMLElement | null)?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -127,7 +145,14 @@ export function Dialog({
 
         {children && <div className="mt-4">{children}</div>}
 
-        {footer && <div className="mt-5 flex flex-wrap items-center justify-end gap-2">{footer}</div>}
+        {footer && (
+          <div
+            data-dialog-footer
+            className="mt-5 flex flex-wrap items-center justify-end gap-2"
+          >
+            {footer}
+          </div>
+        )}
       </div>
     </div>
   );

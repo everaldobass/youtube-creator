@@ -5,6 +5,8 @@ import {
   ProvedorIa,
   testarProvedorIaSchema,
   TestarProvedorIaInput,
+  updateNarracaoIaSchema,
+  UpdateNarracaoIaInput,
   updateProvedorIaSchema,
   UpdateProvedorIaInput,
 } from '@yt/shared';
@@ -20,6 +22,25 @@ export class SettingsController {
   @Get()
   get(): Promise<AiSettingsDto> {
     return this.settings.obter();
+  }
+
+  /**
+   * Narração (Fish Audio). Esta rota vem antes de `:provedor` de propósito:
+   * o NestJS registra as rotas na ordem de declaração, e `:provedor`
+   * capturaria o nome "narracao" se viesse primeiro.
+   */
+  @SomenteAdmin()
+  @Put('narracao')
+  updateNarracao(
+    @Body(new ZodValidationPipe(updateNarracaoIaSchema)) body: UpdateNarracaoIaInput,
+  ): Promise<AiSettingsDto> {
+    return this.settings.atualizarNarracao(body);
+  }
+
+  @SomenteAdmin()
+  @Post('testar-narracao')
+  testarNarracao(): Promise<{ ok: boolean; detalhe?: string; erro?: string }> {
+    return this.settings.testarNarracao();
   }
 
   /** Só administradores trocam chaves; qualquer usuário pode ver o estado mascarado. */

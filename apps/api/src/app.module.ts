@@ -22,6 +22,8 @@ import { VisualAssetsModule } from './visual/visual-assets.module';
 import { QualityModule } from './quality/quality.module';
 import { SettingsModule } from './settings/settings.module';
 import { ImportModule } from './import/import.module';
+import { UsuariosModule } from './usuarios/usuarios.module';
+import { PlaylistsModule } from './playlists/playlists.module';
 
 @Module({
   imports: [
@@ -47,6 +49,8 @@ import { ImportModule } from './import/import.module';
     QualityModule,
     SettingsModule,
     ImportModule,
+    UsuariosModule,
+    PlaylistsModule,
   ],
   controllers: [HealthController],
 })

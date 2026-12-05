@@ -21,8 +21,27 @@ model User {
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
   projects   Project[]
+  playlists  Playlist[]
   sessions   Session[]
   resets     PasswordReset[]
+}
+
+/**
+ * Playlist: agrupamento de vídeos do próprio usuário (séries, temas, canais).
+ * Apagar a playlist não apaga os vídeos: eles ficam sem playlist (SetNull).
+ */
+model Playlist {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  nome      String
+  descricao String    @default("")
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  projects  Project[]
+
+  @@unique([userId, nome])
+  @@index([userId, createdAt])
 }
 
 /** Sessão opaca: o cliente recebe um token aleatório; o banco guarda só o hash. */
@@ -58,6 +77,9 @@ model Project {
   id              String      @id @default(cuid())
   userId          String
   user            User        @relation(fields: [userId], references: [id])
+  /** Playlist à qual o vídeo pertence (opcional). */
+  playlistId      String?
+  playlist        Playlist?   @relation(fields: [playlistId], references: [id], onDelete: SetNull)
   ideia           String      @default("")
   tema            String      @default("")
   publico         String      @default("")
@@ -107,6 +129,7 @@ model Project {
   visualAssets    VisualAsset[]
 
   @@index([userId, updatedAt])
+  @@index([playlistId])
 }
 
 model Title {

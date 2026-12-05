@@ -3,9 +3,12 @@ import { ConfigService } from '@nestjs/config';
 import {
   AiSettingsDto,
   CampoConfigIa,
+  FISH_IA,
+  NarracaoIaConfigDto,
   PROVEDORES_IA_INFO,
   ProvedorIa,
   ProvedorIaConfigDto,
+  UpdateNarracaoIaInput,
   UpdateProvedorIaInput,
 } from '@yt/shared';
 import { PrismaService } from '../prisma/prisma.service';
@@ -74,7 +77,41 @@ export class SettingsService {
         campos: { chave, modeloTexto, ...(modeloImagem ? { modeloImagem } : {}) },
       });
     }
-    return { provedores };
+    return { provedores, narracao: await this.obterNarracao() };
+  }
+
+  /** Configuração da narração (Fish Audio): chave, voz e modelo de TTS. */
+  private async obterNarracao(): Promise<NarracaoIaConfigDto> {
+    const chave = await this.campo(FISH_IA.varChave, true);
+    const voz = await this.campo(FISH_IA.varVoz);
+    const modelo = await this.campo(FISH_IA.varModelo);
+    return {
+      nome: 'Fish Audio',
+      // Sem chave ou sem voz não há narração possível.
+      ativo: chave.origem !== 'nenhuma' && Boolean(voz.valor),
+      campos: { chave, voz, modelo },
+    };
+  }
+
+  /** Salva os campos da narração enviados pela tela; campos ausentes não mudam. */
+  async atualizarNarracao(dados: UpdateNarracaoIaInput): Promise<AiSettingsDto> {
+    if (dados.restaurarEnv) {
+      await this.prisma.setting.deleteMany({
+        where: { chave: { in: [FISH_IA.varChave, FISH_IA.varVoz, FISH_IA.varModelo] } },
+      });
+      this.log.log('Fish Audio: configuração restaurada para o .env.');
+    } else {
+      if (dados.limparChave) {
+        await this.prisma.setting
+          .delete({ where: { chave: FISH_IA.varChave } })
+          .catch(() => undefined);
+      } else if (dados.apiKey) {
+        await this.salvar(FISH_IA.varChave, dados.apiKey);
+      }
+      if (dados.voz !== undefined) await this.salvar(FISH_IA.varVoz, dados.voz);
+      if (dados.modelo !== undefined) await this.salvar(FISH_IA.varModelo, dados.modelo);
+    }
+    return this.obter();
   }
 
   /** Salva os campos enviados pela tela; campos ausentes não mudam. */
@@ -145,6 +182,51 @@ export class SettingsService {
       this.log.warn(`Teste ${info.nome} falhou: ${msg}`);
       // Para o usuário, só a frase traduzida — o detalhe fica no log.
       return { ok: false, erro: `${amigavel(msg)} ${DICA_CONFIGURACOES}` };
+    }
+  }
+
+  /**
+   * Testa a Fish Audio com uma chamada mínima de TTS.
+   * Retorna { ok: true, detalhe } ou { ok: false, erro } — a chave nunca aparece.
+   */
+  async testarNarracao(): Promise<{ ok: boolean; detalhe?: string; erro?: string }> {
+    const chave = await this.valor(FISH_IA.varChave);
+    const voz = await this.valor(FISH_IA.varVoz);
+    if (!chave || !voz) {
+      return { ok: false, erro: 'Preencha a chave e o id da voz antes de testar.' };
+    }
+    const modelo = (await this.valor(FISH_IA.varModelo)) || 's2.1-pro-free';
+
+    try {
+      const res = await fetch('https://api.fish.audio/v1/tts', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${chave}`,
+          'Content-Type': 'application/json',
+          model: modelo,
+        },
+        body: JSON.stringify({
+          text: 'ok',
+          reference_id: voz,
+          format: 'wav',
+          normalize: true,
+        }),
+        signal: AbortSignal.timeout(60_000),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { detail?: string; message?: string };
+        throw new Error(data.detail ?? data.message ?? `HTTP ${res.status}`);
+      }
+      // Consome o corpo: a chamada é uma prova de vida, o áudio é descartado.
+      await res.arrayBuffer();
+      return { ok: true, detalhe: `Fish Audio respondeu com o modelo ${modelo}.` };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      this.log.warn(`Teste Fish Audio falhou: ${msg}`);
+      return {
+        ok: false,
+        erro: `${amigavel(msg)} ${DICA_CONFIGURACOES}`,
+      };
     }
   }
 

@@ -11,7 +11,7 @@ import {
   Trash2,
   TriangleAlert,
 } from 'lucide-react';
-import type { AiSettingsDto, ProvedorIaConfigDto } from '@yt/shared';
+import type { AiSettingsDto, NarracaoIaConfigDto, ProvedorIaConfigDto } from '@yt/shared';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -30,6 +30,13 @@ interface Rascunho {
   modeloImagem: string;
 }
 
+/** Rascunho da narração: chave vazia = manter a atual. */
+interface RascunhoNarracao {
+  chave: string;
+  voz: string;
+  modelo: string;
+}
+
 interface Teste {
   ok: boolean;
   texto: string;
@@ -41,6 +48,8 @@ type Flags = {
   aviso?: { ok: boolean; texto: string };
   teste?: Teste;
 };
+
+type FlagsNarracao = Flags;
 
 interface Meta {
   prefixo: string;
@@ -99,6 +108,326 @@ function rascunhosDe(d: AiSettingsDto | null): Record<string, Rascunho> {
         modeloImagem: p.campos.modeloImagem?.valor ?? '',
       },
     ]),
+  );
+}
+
+/**
+ * Narração (Fish Audio). Não entra na fila de fallback de texto: é o TTS que
+ * lê o roteiro. Usa o mesmo mecanismo (salvo na tela > .env).
+ */
+function ConfiguracoesNarracao({
+  dados,
+  podeEditar,
+  aoAtualizar,
+}: {
+  dados: NarracaoIaConfigDto;
+  podeEditar: boolean;
+  aoAtualizar: () => Promise<unknown>;
+}) {
+  const [rascunho, setRascunho] = useState<RascunhoNarracao>({
+    chave: '',
+    voz: dados.campos.voz.valor,
+    modelo: dados.campos.modelo.valor,
+  });
+  const [flags, setFlags] = useState<FlagsNarracao>({ salvando: false, testando: false });
+  const [dialogo, setDialogo] = useState<'remover' | 'restaurar' | null>(null);
+
+  // Depois de salvar, o servidor devolve os valores novos: o rascunho é refeito
+  // e o campo da chave volta a ficar vazio ("vazio = manter a atual").
+  useEffect(() => {
+    setRascunho({
+      chave: '',
+      voz: dados.campos.voz.valor,
+      modelo: dados.campos.modelo.valor,
+    });
+  }, [dados]);
+
+  const marcar = (patch: Partial<FlagsNarracao>) =>
+    setFlags((f) => ({ ...f, ...patch }));
+
+  const ocupado = flags.salvando || flags.testando;
+
+  async function salvar() {
+    marcar({ salvando: true, aviso: undefined, teste: undefined });
+    try {
+      await put('/settings/ai/narracao', {
+        voz: rascunho.voz.trim(),
+        modelo: rascunho.modelo.trim(),
+        ...(rascunho.chave.trim() ? { apiKey: rascunho.chave.trim() } : {}),
+      });
+      await aoAtualizar();
+      marcar({ salvando: false });
+      toast({
+        titulo: 'Narração salva',
+        descricao: 'Teste a conexão para confirmar a chave e a voz.',
+        tom: 'success',
+      });
+    } catch (e) {
+      marcar({
+        salvando: false,
+        aviso: { ok: false, texto: e instanceof Error ? e.message : 'Não foi possível salvar.' },
+      });
+    }
+  }
+
+  async function removerChave() {
+    setDialogo(null);
+    marcar({ salvando: true, aviso: undefined });
+    try {
+      await put('/settings/ai/narracao', { limparChave: true });
+      await aoAtualizar();
+      marcar({ salvando: false, teste: undefined });
+      toast({ titulo: 'Chave removida', descricao: 'A narração volta a usar o .env, se houver.' });
+    } catch (e) {
+      marcar({
+        salvando: false,
+        aviso: { ok: false, texto: e instanceof Error ? e.message : 'Não foi possível remover.' },
+      });
+    }
+  }
+
+  async function restaurar() {
+    setDialogo(null);
+    marcar({ salvando: true, aviso: undefined });
+    try {
+      await put('/settings/ai/narracao', { restaurarEnv: true });
+      await aoAtualizar();
+      marcar({ salvando: false, teste: undefined });
+      toast({ titulo: 'Configuração restaurada', descricao: 'A narração usa novamente o .env.' });
+    } catch (e) {
+      marcar({
+        salvando: false,
+        aviso: { ok: false, texto: e instanceof Error ? e.message : 'Não foi possível restaurar.' },
+      });
+    }
+  }
+
+  async function testar() {
+    marcar({ testando: true, aviso: undefined });
+    try {
+      const r = await post<{ ok: boolean; detalhe?: string; erro?: string }>(
+        '/settings/ai/testar-narracao',
+      );
+      marcar({
+        testando: false,
+        teste: {
+          ok: r.ok,
+          texto: r.ok
+            ? (r.detalhe ?? 'A Fish Audio aceitou a chave e respondeu.')
+            : (r.erro ?? 'A Fish Audio não respondeu.'),
+        },
+      });
+    } catch (e) {
+      marcar({
+        testando: false,
+        teste: {
+          ok: false,
+          texto: e instanceof Error ? e.message : 'Não foi possível testar a conexão.',
+        },
+      });
+    }
+  }
+
+  const configurado = dados.campos.chave.origem !== 'nenhuma' && Boolean(dados.campos.voz.valor);
+
+  return (
+    <section aria-labelledby="narracao-titulo" className="mt-8">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 id="narracao-titulo" className="text-base font-semibold tracking-tight">
+          Narração
+        </h2>
+        <Badge variant={configurado ? 'success' : 'default'}>
+          {configurado ? 'Configurado' : 'Não configurado'}
+        </Badge>
+      </div>
+      <p className="mt-1.5 text-[13px] leading-relaxed text-muted-foreground">
+        A Fish Audio lê o roteiro em voz alta. Ela é independente da fila de texto: uma falha
+        dela não faz o YouStudio trocar de provedor de IA.
+      </p>
+
+      <fieldset className="contents" disabled={!podeEditar}>
+        <Card className="mt-4">
+          <CardContent className="p-4 sm:p-5">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <h3 className="text-base font-semibold tracking-tight">{dados.nome}</h3>
+            </div>
+
+            {/* Chave atual como chip de leitura; o valor completo nunca sai do servidor. */}
+            <div className="mt-4 flex flex-wrap items-center gap-2 rounded-lg border border-border-soft bg-panel/60 px-3 py-2">
+              <span className="text-[11px] font-medium text-muted-foreground">Chave atual</span>
+              <code className="rounded border border-border-soft bg-background/60 px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                {dados.campos.chave.resumo ?? 'sem chave'}
+              </code>
+              <span className="text-[11px] text-muted-foreground">
+                {ORIGEM[dados.campos.chave.origem]}
+              </span>
+              {dados.campos.chave.origem === 'salvo' && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="ml-auto h-7 px-2 text-[11px] text-danger hover:bg-danger/10 hover:text-danger"
+                  onClick={() => setDialogo('remover')}
+                  disabled={ocupado}
+                >
+                  <Trash2 className="size-3.5" /> Remover chave
+                </Button>
+              )}
+            </div>
+
+            <div className="mt-4 grid gap-4 sm:grid-cols-2">
+              <div className="sm:col-span-2">
+                <Label htmlFor="narracao-chave">FISH_API_KEY</Label>
+                <PasswordInput
+                  id="narracao-chave"
+                  placeholder={
+                    dados.campos.chave.resumo
+                      ? 'Cole uma nova chave apenas para trocar a atual'
+                      : 'Cole a chave da Fish Audio'
+                  }
+                  value={rascunho.chave}
+                  onChange={(e) => setRascunho((r) => ({ ...r, chave: e.target.value }))}
+                />
+                <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
+                  A chave fica só no servidor, cifrada quando há SETTINGS_SECRET configurado.
+                </p>
+              </div>
+
+              <div>
+                <Label htmlFor="narracao-voz">FISH_VOICE_ID</Label>
+                <Input
+                  id="narracao-voz"
+                  spellCheck={false}
+                  autoComplete="off"
+                  placeholder="ex.: b59bbab3e73247a09898537d30e01fb0"
+                  value={rascunho.voz}
+                  onChange={(e) => setRascunho((r) => ({ ...r, voz: e.target.value }))}
+                />
+                <p className="mt-1.5 text-[11px] text-muted-foreground">
+                  Id da voz usada em todas as cenas. Origem: {ORIGEM[dados.campos.voz.origem]}
+                </p>
+              </div>
+
+              <div>
+                <Label htmlFor="narracao-modelo">FISH_MODEL_TTS</Label>
+                <Input
+                  id="narracao-modelo"
+                  spellCheck={false}
+                  autoComplete="off"
+                  placeholder="ex.: s2.1-pro-free"
+                  value={rascunho.modelo}
+                  onChange={(e) => setRascunho((r) => ({ ...r, modelo: e.target.value }))}
+                />
+                <p className="mt-1.5 text-[11px] text-muted-foreground">
+                  Modelo de TTS. Origem: {ORIGEM[dados.campos.modelo.origem]}
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4" aria-live="polite">
+              {flags.teste && (
+                <Alert
+                  variant={flags.teste.ok ? 'success' : 'error'}
+                  title={flags.teste.ok ? 'Conexão OK' : 'A conexão falhou'}
+                  description={flags.teste.texto}
+                  className="mb-3"
+                >
+                  {!flags.teste.ok && (
+                    <p className="text-foreground/70">
+                      Confira a chave, o id da voz e o modelo no painel da Fish Audio.
+                    </p>
+                  )}
+                </Alert>
+              )}
+              {flags.aviso && !flags.aviso.ok && (
+                <Alert
+                  variant="error"
+                  title="Não foi possível salvar"
+                  description={flags.aviso.texto}
+                  className="mb-3"
+                />
+              )}
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border-soft pt-4">
+              <Button type="button" size="sm" onClick={salvar} disabled={ocupado}>
+                {flags.salvando ? (
+                  <Loader2 className="size-4 animate-spin" />
+                ) : (
+                  <Save className="size-4" />
+                )}
+                {flags.salvando ? 'Salvando…' : 'Salvar'}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={testar}
+                disabled={ocupado || !configurado}
+              >
+                {flags.testando ? (
+                  <Loader2 className="size-4 animate-spin" />
+                ) : (
+                  <FlaskConical className="size-4" />
+                )}
+                {flags.testando ? 'Testando…' : 'Testar conexão'}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => setDialogo('restaurar')}
+                disabled={ocupado}
+              >
+                <RotateCcw className="size-4" /> Restaurar .env
+              </Button>
+              {!configurado && (
+                <span className="flex items-center gap-1 text-[11px] text-muted-foreground">
+                  <CircleSlash className="size-3.5" aria-hidden /> Salve a chave e o id da voz para
+                  narrar.
+                </span>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      </fieldset>
+
+      <Dialog
+        open={dialogo !== null}
+        onClose={() => setDialogo(null)}
+        tone="danger"
+        title={dialogo === 'remover' ? 'Remover a chave salva?' : 'Restaurar o arquivo .env?'}
+        description={
+          dialogo === 'remover'
+            ? 'A chave salva da Fish Audio será apagada. Se existir uma chave no .env, ela volta a valer.'
+            : 'A chave, a voz e o modelo salvos serão descartados. A narração volta a usar o .env.'
+        }
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setDialogo(null)}>
+              Cancelar
+            </Button>
+            <Button
+              variant="destructive-solid"
+              onClick={() => {
+                if (dialogo === 'remover') void removerChave();
+                else void restaurar();
+              }}
+            >
+              {dialogo === 'remover' ? (
+                <>
+                  <Trash2 className="size-4" /> Remover chave
+                </>
+              ) : (
+                <>
+                  <Check className="size-4" /> Restaurar .env
+                </>
+              )}
+            </Button>
+          </>
+        }
+      />
+    </section>
   );
 }
 
@@ -501,6 +830,9 @@ export function ConfiguracoesIa({
         })}
       </ul>
       </fieldset>
+
+      {/* Narração (Fish Audio): fora da fila de fallback, é o TTS do roteiro. */}
+      <ConfiguracoesNarracao dados={dados.narracao} podeEditar={podeEditar} aoAtualizar={carregar} />
 
       <Dialog
         open={dialogo !== null}

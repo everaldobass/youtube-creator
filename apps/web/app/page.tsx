@@ -1,20 +1,30 @@
 import Link from 'next/link';
 import { Plus } from 'lucide-react';
-import type { ProjectDto } from '@yt/shared';
+import type { PlaylistDto, ProjectDto } from '@yt/shared';
 import { api } from '@/lib/api';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { ProjectsGrid, type ProjectCard } from '@/components/projects-grid';
+import { ProjectsDashboard, type ProjectCard } from '@/components/projects-dashboard';
 import { ImportProjectButton } from '@/components/import-project';
 import { createDraftProject } from './actions';
 
 export const dynamic = 'force-dynamic';
 
-async function loadProjects(): Promise<{ projects: ProjectDto[]; error: string | null }> {
+async function loadProjects(): Promise<{
+  projects: ProjectDto[];
+  playlists: PlaylistDto[];
+  error: string | null;
+}> {
   try {
-    return { projects: await api.listProjects(), error: null };
+    // As duas chamadas saem em paralelo: a tela já nasce com tudo pronto.
+    const [projects, playlists] = await Promise.all([api.listProjects(), api.listPlaylists()]);
+    return { projects, playlists, error: null };
   } catch (e) {
-    return { projects: [], error: e instanceof Error ? e.message : 'Erro desconhecido' };
+    return {
+      projects: [],
+      playlists: [],
+      error: e instanceof Error ? e.message : 'Erro desconhecido',
+    };
   }
 }
 
@@ -29,7 +39,7 @@ function NovoVideoButton({ size = 'lg' as 'lg' | 'default' }) {
 }
 
 export default async function HomePage() {
-  const { projects, error } = await loadProjects();
+  const { projects, playlists, error } = await loadProjects();
   const cards: ProjectCard[] = projects.map((p) => ({
     ...p,
     atualizadoEm: new Date(p.updatedAt).toLocaleDateString('pt-BR'),
@@ -81,9 +91,7 @@ export default async function HomePage() {
         />
       )}
 
-      {!error && projects.length === 0 && <ProjectsGrid projects={[]} />}
-
-      {!error && projects.length > 0 && <ProjectsGrid projects={cards} />}
+      {!error && <ProjectsDashboard projects={cards} playlists={playlists} />}
     </main>
   );
 }

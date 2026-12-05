@@ -34,6 +34,9 @@ usuário local e vira administrador; os seguintes são usuários comuns.
 Teste rápido: `curl http://localhost:3001/health` deve responder `{"status":"ok",...}`.
 Reinicie `pnpm dev` sempre que mudar o `.env` ou o pacote `shared`.
 
+
+
+
 ## Autenticação e segurança
 
 - **Sessão:** token opaco de 32 bytes, guardado no banco só como SHA-256, entregue em cookie
@@ -42,7 +45,8 @@ Reinicie `pnpm dev` sempre que mudar o `.env` ou o pacote `shared`.
 - **Isolamento:** toda consulta de projeto passa por `ProjectsService.get()`, que filtra pelo
   `userId` da sessão. Jobs em background herdam o dono do projeto via `AsyncLocalStorage`.
 - **Rotas:** guard global exige sessão; `/auth/*` e `/health` são públicos; `PUT/POST` de
-  `/settings/ai` é restrito a administradores.
+  `/settings/ai` é restrito a administradores; `/usuarios` (CRUD) e `/playlists`
+  são restritos ao dono do recurso (as playlists, ao próprio usuário).
 - **Rate limit:** 300 req/min por IP e por rota; login, cadastro e recuperação têm limites próprios.
   A implementação é em memória (uma instância) — para várias réplicas, troque por Redis mantendo
   a mesma interface do guard.
@@ -87,12 +91,16 @@ Os modelos de imagem **não** estão inclusos no free tier: habilite billing no 
 | `FISH_VOICE_ID` | id da voz usada em todas as cenas |
 | `FISH_MODEL_TTS` | modelo de TTS (padrão `s2.1-pro-free`) |
 
+As três podem ser preenchidas na própria tela **Configurações → Narração**: o valor
+salvo na tela tem prioridade sobre o `.env` (apagar a linha volta ao `.env`).
+A chave é cifrada com AES-256-GCM quando há `SETTINGS_SECRET` configurado.
+
 A Fish Audio é um TTS: o texto do roteiro é lido literalmente. O app usa as marcações `[calm]` e
 `[break]` do modelo S2 para deixar a leitura mais natural, com pausas curtas depois das vírgulas e
 no fim das frases (a opção **Narração mais humana** fica ligada por padrão na etapa 4).
 
 ## As 9 etapas
-1. **Definições:** idioma (**Português do Brasil** ou **English**), formato (longo ou Shorts), tema com contexto de 3 a 4 linhas, público, duração (até 30 minutos) e voz, com salvamento automático. O botão **Salvar e gerar títulos** já cria as 5 alternativas ao abrir a etapa 2.
+1. **Definições:** idioma (**Português do Brasil** ou **English**), formato (longo ou Shorts), tema com contexto de 3 a 4 linhas, público, duração (até 30 minutos), voz e **playlist** (a que o vídeo pertence), com salvamento automático. O botão **Salvar e gerar títulos** já cria as 5 alternativas ao abrir a etapa 2.
 2. **Títulos:** 5 alternativas com nota; editar e escolher.
 3. **Roteiro:** cenas com texto, duração, descrição visual, sugestão de movimento de câmera, **revisão editorial** (classificação, apontamentos com trecho/problema/explicação/sugestão/fonte e aceitar/rejeitar individual) e **referências** retornadas pelo roteiro. Editar, reordenar, apagar, adicionar e refazer cena, com **download do roteiro em Markdown** (`.md`) para revisar ou gravar fora do app.
 4. **Narração:** voz fixa em todas as cenas, **velocidade de 85% a 110%**, **dicionário de pronúncia**, opção **Narração mais humana**, amostra de voz, player por cena, refazer individual, **versões para comparar**, **aprovação por cena** e ajuste da duração planejada ao áudio real.
@@ -344,6 +352,40 @@ Teste de fumaça (não faz parte do build):
 cd apps/api
 DATABASE_URL=file:./dev.db npx ts-node -P tsconfig.json src/import/import.smoke.ts
 ```
+
+## Playlists
+
+Playlists agrupam os vídeos do próprio usuário por tema, série ou canal
+(ex.: **Cultura Popular**, **O Protagonista**, **Fortnua**).
+
+- **CRUD completo** em `/playlists`: criar, editar (nome e descrição), excluir.
+  O nome é único por usuário.
+- **Na etapa 1 (Definições)** há um seletor de playlist: o vídeo nasce
+  pertencendo a uma playlist ("Sem playlist" também é opção). Dá para criar uma
+  playlist nova sem sair da etapa.
+- **Na tela "Meus vídeos"** os vídeos ficam agrupados pelo nome da playlist, com
+  os vídeos sem playlist no fim.
+- **Busca** por título, nome da playlist ou data de criação (aceita `04/12/2026`,
+  `04-12-2026` e `2026-12-04`).
+- **Apagar a playlist não apaga os vídeos**: eles continuam existindo e ficam
+  sem playlist (a relação no banco usa `ON DELETE SET NULL`).
+- Cada playlist pertence a um usuário: só o dono enxerga e usa as suas.
+
+## Usuários (administração)
+
+Área exclusiva de administradores, em `/usuarios` (o link só aparece no menu
+para quem tem papel `admin`).
+
+- **Listar** com busca por nome/e-mail e filtros por papel e situação.
+- **Criar** conta (nome, e-mail, senha, papel e situação).
+- **Editar** nome, e-mail, papel, situação e redefinir a senha.
+- **Encerrar sessões** de um usuário sem apagar a conta.
+- **Excluir** a conta: apaga a conta, os projetos e os arquivos deles.
+- **Proteções:** o administrador não pode rebaixar, desativar ou excluir a
+  própria conta, e o último administrador ativo do sistema fica protegido.
+  Trocar a senha, o papel ou desativar uma conta encerra as sessões dela.
+- A senha nunca é guardada em claro (hash scrypt), e `SETTINGS_SECRET` cifra as
+  chaves de IA salvas na tela.
 
 ## Estrutura
 ```
